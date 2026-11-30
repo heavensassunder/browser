@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# Vela — launcher. Detects a native rendering engine, bootstraps it if missing,
+# and hands over to the GTK or Qt front-end.
+set -euo pipefail
+
+SOURCE="${BASH_SOURCE[0]}"
+while [ -h "$SOURCE" ]; do
+  DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+  SOURCE="$(readlink "$SOURCE")"
+  [[ "$SOURCE" != /* ]] && SOURCE="$DIR/$SOURCE"
+done
+BIN_DIR="$(cd -P "$(dirname "$SOURCE")" && pwd)"
+APP_DIR="$(cd -P "$BIN_DIR/.." && pwd)"
+SRC_DIR="$APP_DIR/src"
+
+has_python() {
+  command -v python3 >/dev/null 2>&1
+}
+
+has_webkit_engine() {
+  has_python && python3 - <<'PY' >/dev/null 2>&1
+import gi
+gi.require_version("Gtk", "3.0")
+for version in ("4.1", "4.0"):
+    try:
+        gi.require_version("WebKit2", version)
+        from gi.repository import Gtk, WebKit2  # noqa: F401
+        raise SystemExit(0)
+    except ValueError:
+        continue
+raise SystemExit(1)
+PY
+}
+
+has_qt_engine() {
+  has_python && python3 - <<'PY' >/dev/null 2>&1
+try:
+    from PyQt6.QtWebEngineWidgets import QWebEngineView  # noqa: F401
+except ImportError:
+    from PyQt5.QtWebEngineWidgets import QWebEngineView  # noqa: F401
+PY
+}
+
+run_as_priv() {
+  if [ "$(id -u)" -eq 0 ]; then
+    "$@"
+  elif command -v sudo >/dev/null 2>&1; then
+    sudo "$@"
+  else
+    return 1
+  fi
+}
+
+bootstrap_browser_engine() {
+  echo "==> [Vela] First run: installing a native browser engine (no Chrome/Electron)..."
+  export DEBIAN_FRONTEND=noninteractive
+
+  if command -v apt-get >/dev/null 2>&1; then
+    run_as_priv apt-get update -y
+    if apt-cache show gir1.2-webkit2-4.1 >/dev/null 2>&1; then
+      run_as_priv apt-get install -y --no-install-recommends \
+        python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.1 \
+        ca-certificates libglib2.0-bin shared-mime-info xdg-utils
+    elif apt-cache show gir1.2-webkit2-4.0 >/dev/null 2>&1; then
+      run_as_priv apt-get install -y --no-install-recommends \
+        python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 gir1.2-webkit2-4.0 \
+        ca-certificates libglib2.0-bin shared-mime-info xdg-utils
+    else
+      run_as_priv apt-get install -y --no-install-recommends \
+        python3 python3-pyqt5 python3-pyqt5.qtwebengine ca-certificates
+    fi
+  elif command -v dnf >/dev/null 2>&1; then
+    run_as_priv dnf install -y python3 python3-gobject gtk3 webkit2gtk4.1 ca-certificates || \
+      run_as_priv dnf install -y python3 python3-gobject gtk3 webkit2gtk3 ca-certificates
+  elif command -v pacman >/dev/null 2>&1; then
+    run_as_priv pacman -Sy --noconfirm python python-gobject gtk3 webkit2gtk-4.1 ca-certificates || \
+      run_as_priv pacman -Sy --noconfirm python python-gobject gtk3 webkit2gtk ca-certificates
+  elif command -v apk >/dev/null 2>&1; then
+    run_as_priv apk add --no-cache python3 py3-gobject3 gtk+3.0 webkit2gtk-4.1 ca-certificates || \
+      run_as_priv apk add --no-cache python3 py3-gobject3 gtk+3.0 webkit2gtk ca-certificates
+  elif command -v zypper >/dev/null 2>&1; then
+    run_as_priv zypper --non-interactive install python3 python3-gobject \
+      typelib-1_0-Gtk-3_0 typelib-1_0-WebKit2-4_1 ca-certificates
+  else
+    echo "Error: unsupported Linux package manager." >&2
+    echo "Install python3-gi + gir1.2-webkit2-4.1 (or PyQt5/PyQt6 QtWebEngine) manually." >&2
+    exit 1
+  fi
+}
+
+print_start_page() {
+  PYTHONPATH="$SRC_DIR${PYTHONPATH:+:$PYTHONPATH}" python3 - <<'PY'
+from vela_core import ConfigStore, get_config_dir, get_data_dir, get_download_dir
+from vela_pages import render_page
+
+store = ConfigStore()
+print(
+    render_page(
+        "start",
+        settings=dict(store.data),
+        download_dir=str(get_download_dir(store.data)),
+        engine="Vela page preview",
+        data_dir=str(get_data_dir()),
+        config_dir=str(get_config_dir()),
+    )
+)
+PY
+}
+
+# Arguments that never need a display or an engine.
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      cat <<'EOF'
+Vela — a fast, native web browser for Linux
+
+Usage: vela [OPTIONS] [URL ...]
+
+Options:
+  -p, --private        Open a private (incognito) window
+  -n, --new-window     Force a new window
+  -s, --search TEXT    Search the web immediately
+      --print-start-page   Print the built-in start page HTML and exit
+      --check-engine       Print the detected rendering engine
+  -v, --version        Show version information
+  -h, --help           Show this help message
+
+Examples:
+  vela                       Open the start page
+  vela example.com           Visit a site
+  vela --search "linux tui"  Search the web
+  vela vela://bookmarks      Open the bookmarks page
+EOF
+      exit 0
+      ;;
+    -v|--version)
+      echo "Vela ${VELA_VERSION:-1.0.0}"
+      exit 0
+      ;;
+    --check-engine)
+      if has_webkit_engine; then
+        echo "engine=webkit2gtk"
+        exit 0
+      elif has_qt_engine; then
+        echo "engine=qtwebengine"
+        exit 0
+      else
+        echo "engine=missing"
+        exit 1
+      fi
+      ;;
+    --print-start-page)
+      print_start_page
+      exit 0
+      ;;
+  esac
+done
+
+if ! has_python; then
+  echo "Error: python3 is required to run Vela." >&2
+  exit 1
+fi
+
+# Reattach to an X11 session when launched from a bare root shell.
+if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+  for socket in /tmp/.X11-unix/X*; do
+    [ -S "$socket" ] || continue
+    candidate=":${socket##*/X}"
+    if [ -n "$candidate" ]; then
+      export DISPLAY="$candidate"
+      break
+    fi
+  done
+fi
+
+# A graphical session is required before installing or starting a browser.
+if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+  echo "Vela needs a graphical session (X11 or Wayland)." >&2
+  echo "Start it from your desktop, a VNC session, or use: xvfb-run vela" >&2
+  exit 1
+fi
+
+# Auto-bootstrap a native engine on first run.
+if ! has_webkit_engine && ! has_qt_engine; then
+  bootstrap_browser_engine
+fi
+
+export PYTHONPATH="$SRC_DIR${PYTHONPATH:+:$PYTHONPATH}"
+
+if has_webkit_engine; then
+  exec python3 "$SRC_DIR/vela_browser.py" "$@"
+elif has_qt_engine; then
+  exec python3 "$SRC_DIR/vela_qt_browser.py" "$@"
+else
+  echo "Error: no native browser engine could be initialized." >&2
+  exit 1
+fi

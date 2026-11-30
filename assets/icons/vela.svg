@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="vela-gradient" x1="4" y1="2" x2="60" y2="62" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#38bdf8"/>
+      <stop offset="1" stop-color="#6366f1"/>
+    </linearGradient>
+    <radialGradient id="vela-glow" cx="0" cy="0" r="1" gradientTransform="translate(14 8) rotate(45) scale(56)" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffffff" stop-opacity="0.22"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect x="0" y="0" width="64" height="64" rx="17" fill="url(#vela-gradient)"/>
+  <rect x="0" y="0" width="64" height="64" rx="17" fill="url(#vela-glow)"/>
+  <path d="M19.5 23 32 45.5 44.5 23" stroke="#020a12" stroke-opacity="0.35" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(0 1.1)"/>
+  <path d="M19.5 23 32 45.5 44.5 23" stroke="#ffffff" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="48" cy="15" r="2.6" fill="#ffffff" fill-opacity="0.94"/>
+</svg>
