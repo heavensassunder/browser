@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, quote, quote_plus, urlparse
 APP_NAME = "Vela"
 APP_ID = "vela-browser"
 APP_TAGLINE = "A fast, native web browser for Linux"
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 SCHEME = "vela"
 START_PAGE = "vela://start"
 NEW_TAB_PAGE = START_PAGE
@@ -174,6 +174,7 @@ INTERNAL_PAGES = (
     "settings",
     "shortcuts",
     "about",
+    "source",
 )
 
 INTERNAL_PAGE_TITLES = {
@@ -184,6 +185,7 @@ INTERNAL_PAGE_TITLES = {
     "settings": "Settings",
     "shortcuts": "Keyboard shortcuts",
     "about": "About Vela",
+    "source": "Page source",
     "blank": "Blank page",
 }
 
@@ -205,6 +207,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "homepage": START_PAGE,
     "accent": DEFAULT_ACCENT,
     "download_dir": "",
+    "site_zoom": {},
     "last_tabs": [START_PAGE],
 }
 
@@ -849,6 +852,8 @@ def coerce_setting(key: str, value: Any) -> Any:
         return value if value in ACCENTS else DEFAULT_ACCENT
     if key == "homepage":
         return normalize_homepage(value)
+    if key == "site_zoom":
+        return clean_site_zoom(value)
     if key == "last_tabs":
         if isinstance(value, list):
             return [str(v) for v in value if isinstance(v, str)][:30] or [START_PAGE]
@@ -874,6 +879,69 @@ def coerce_setting(key: str, value: Any) -> Any:
 
 def clamp_zoom(level: float) -> float:
     return max(0.5, min(3.0, round(level, 2)))
+
+
+def clean_site_zoom(mapping: Any) -> dict[str, float]:
+    """Validate a host -> zoom map loaded from disk or built by the UI."""
+    if not isinstance(mapping, dict):
+        return {}
+    cleaned: dict[str, float] = {}
+    for raw_host, raw_level in mapping.items():
+        host = str(raw_host or "").strip().lower()
+        if not host:
+            continue
+        host = host.split("://")[-1].split("/")[0].strip()
+        if host.startswith("www."):
+            host = host[4:]
+        if not host or len(host) > 255:
+            continue
+        try:
+            cleaned[host] = clamp_zoom(float(raw_level))
+        except (TypeError, ValueError):
+            continue
+    if len(cleaned) > 500:
+        cleaned = dict(list(cleaned.items())[-500:])
+    return cleaned
+
+
+def site_zoom_for(settings: dict[str, Any], url: str) -> float:
+    """Effective zoom for a URL: per-site override, else the global default."""
+    host = host_of(url)
+    mapping = settings.get("site_zoom") if isinstance(settings, dict) else None
+    if host and isinstance(mapping, dict):
+        value = mapping.get(host)
+        if value is not None:
+            try:
+                return clamp_zoom(float(value))
+            except (TypeError, ValueError):
+                pass
+    try:
+        return clamp_zoom(float(settings.get("zoom_level", 1.0)))
+    except (TypeError, ValueError):
+        return 1.0
+
+
+def with_site_zoom(settings: dict[str, Any], url: str, level: float) -> dict[str, float]:
+    """Return a new site_zoom map with ``url``'s host pinned to ``level``."""
+    mapping = dict((settings or {}).get("site_zoom") or {})
+    host = host_of(url)
+    if host:
+        mapping[host] = clamp_zoom(level)
+    return clean_site_zoom(mapping)
+
+
+def without_site_zoom(settings: dict[str, Any], url: str) -> dict[str, float]:
+    mapping = dict((settings or {}).get("site_zoom") or {})
+    mapping.pop(host_of(url), None)
+    return clean_site_zoom(mapping)
+
+
+def safe_filename(name: str, fallback: str = "page", max_length: int = 80) -> str:
+    """Turn a page title into a filename that is safe on every desktop."""
+    candidate = _UNSAFE_FILENAME_RE.sub("_", str(name or "").strip())
+    candidate = re.sub(r'[:*?"<>|]', "_", candidate).strip(" .")
+    candidate = candidate[:max_length].rstrip(" .")
+    return candidate or fallback
 
 
 # ---------------------------------------------------------------------------

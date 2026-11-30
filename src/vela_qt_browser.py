@@ -38,9 +38,13 @@ from vela_core import (
     parse_launch_args,
     parse_vela_url,
     prepare_runtime_env,
+    safe_filename,
     search_engine_label,
     search_url,
+    site_zoom_for,
     unique_download_path,
+    with_site_zoom,
+    without_site_zoom,
 )
 from vela_pages import render_page
 
@@ -245,8 +249,16 @@ class QtDownloads:
     def _on_requested(self, item: Any) -> None:
         try:
             suggested = item.downloadFileName() or "vela-download"
-            path = unique_download_path(get_download_dir(self.app.store.data), suggested)
-            item.setPath(str(path))
+            try:
+                keep_path = bool(item.isSavePageDownload())
+            except Exception:
+                keep_path = False
+            if keep_path:
+                # QWebEnginePage.save() already chose the destination.
+                path = Path(item.path() or suggested)
+            else:
+                path = unique_download_path(get_download_dir(self.app.store.data), suggested)
+                item.setPath(str(path))
             try:
                 uri = item.url().toString()
             except Exception:
@@ -299,6 +311,8 @@ class VelaQtPage(QWebEnginePage):
         self.window_ref = window
         self.internal_page = ""
         self.error_url = ""
+        self.source_text = ""
+        self.source_url = ""
         try:
             for name in (
                 "JavascriptEnabled",
@@ -339,6 +353,84 @@ class VelaQtPage(QWebEnginePage):
     def createWindow(self, _window_type: Any) -> Any:  # noqa: N802
         view = self.window_ref.open_tab(None, switch_to=True, show_start=False)
         return view.page()
+
+
+class VelaWebView(QWebEngineView):
+    """QWebEngineView with Vela's extended right-click menu."""
+
+    def __init__(self, window: VelaQtWindow) -> None:
+        super().__init__(window)
+        self.window_ref = window
+
+    def contextMenuEvent(self, event: Any) -> None:  # noqa: N802
+        try:
+            menu = self.createStandardContextMenu()
+        except Exception:
+            super().contextMenuEvent(event)
+            return
+        try:
+            self.window_ref.extend_context_menu(self, menu)
+        except Exception:
+            pass
+        try:
+            menu.exec(event.globalPos())
+        except Exception:
+            try:
+                menu.exec_(event.globalPos())
+            except Exception:
+                pass
+
+
+def _context_request(page: Any) -> Any:
+    for attribute in ("lastContextMenuRequest", "contextMenuData"):
+        try:
+            request = getattr(page, attribute)()
+        except Exception:
+            continue
+        if request is not None:
+            return request
+    return None
+
+
+def _print_classes() -> Any:
+    try:
+        if IS_QT6:
+            from PyQt6.QtPrintSupport import QPrintDialog, QPrinter
+        else:
+            from PyQt5.QtPrintSupport import QPrintDialog, QPrinter
+        return QPrintDialog, QPrinter
+    except Exception:
+        return None
+
+
+def _save_page_format(page: Any) -> Any:
+    owners = []
+    try:
+        owners.append(page.SavePageFormat)
+    except Exception:
+        pass
+    try:
+        if IS_QT6:
+            from PyQt6.QtWebEngineCore import QWebEngineDownloadRequest as request_class
+        else:
+            from PyQt5.QtWebEngineWidgets import QWebEngineDownloadRequest as request_class
+        owners.append(request_class.SavePageFormat)
+    except Exception:
+        pass
+    for owner in owners:
+        for name in ("MimeHtmlSaveFormat", "MimeHtml"):
+            try:
+                return getattr(owner, name)
+            except Exception:
+                continue
+    return None
+
+
+def _dialog_exec(dialog: Any) -> int:
+    try:
+        return dialog.exec()
+    except AttributeError:
+        return dialog.exec_()
 
 
 # ---------------------------------------------------------------------------
@@ -565,6 +657,9 @@ class VelaQtWindow(QMainWindow):
         add("Zoom in", self.zoom_in, "Ctrl+=")
         add("Zoom out", self.zoom_out, "Ctrl+-")
         add("Actual size", self.reset_zoom, "Ctrl+0")
+        add("Save page…", self.save_page, "Ctrl+S")
+        add("Print…", self.print_page, "Ctrl+P")
+        add("View page source", self.view_source, "Ctrl+U")
         self.menu.addSeparator()
         self.bookmarks_check = add(
             "Bookmarks bar", self._set_bookmarks_bar, "Ctrl+Shift+B", checkable=True
@@ -588,9 +683,13 @@ class VelaQtWindow(QMainWindow):
     def open_tab(
         self, url: str | None = None, switch_to: bool = True, show_start: bool = True
     ) -> QWebEngineView:
-        view = QWebEngineView()
+        view = VelaWebView(self)
         page = VelaQtPage(self.profile, self)
         view.setPage(page)
+        try:
+            view.setZoomFactor(self._zoomed)
+        except Exception:
+            pass
         index = self.tabs.addTab(view, "New Tab")
         try:
             view.iconChanged.connect(lambda _icon=None, v=view: self._on_icon(v))
@@ -692,7 +791,9 @@ class VelaQtWindow(QMainWindow):
                 )
             )
 
-    def _render(self, page_name: str, error: dict[str, str] | None = None) -> str:
+    def _render(
+        self, page_name: str, error: dict[str, str] | None = None, **extra: Any
+    ) -> str:
         return render_page(
             page_name,
             settings=dict(self.store.data),
@@ -706,15 +807,23 @@ class VelaQtWindow(QMainWindow):
             data_dir=str(get_data_dir()),
             config_dir=str(get_config_dir()),
             error=error,
+            **extra,
         )
 
     def _show_internal_view(self, view: QWebEngineView, page_name: str) -> None:
         page = view.page()
         if page is None:
             return
-        page.setHtml(self._render(page_name))
+        extra: dict[str, Any] = {}
+        if page_name == "source":
+            extra = {"source": page.source_text, "source_url": page.source_url}
+        page.setHtml(self._render(page_name, **extra))
         page.internal_page = page_name
         page.error_url = ""
+        try:
+            view.setZoomFactor(self._zoomed)
+        except Exception:
+            pass
         if view is self.active_view():
             self.url_edit.setText(internal_url(page_name))
             self._update_security_label(internal_url(page_name))
@@ -771,6 +880,203 @@ class VelaQtWindow(QMainWindow):
             except Exception:
                 view.reload()
 
+    # -- page tools --------------------------------------------------------
+
+    def print_page(self) -> None:
+        view = self.active_view()
+        if view is None:
+            return
+        classes = _print_classes()
+        if classes is None:
+            self._set_status("Printing isn't available on this system", 3500)
+            return
+        dialog_class, printer_class = classes
+        try:
+            printer = (
+                printer_class(printer_class.PrinterMode.HighResolution)
+                if IS_QT6
+                else printer_class(printer_class.HighResolution)
+            )
+        except Exception:
+            printer = printer_class()
+        dialog = dialog_class(printer, self)
+        if _dialog_exec(dialog) != 1:
+            return
+        page = view.page()
+        if page is None:
+            return
+
+        self._print_printer = printer
+
+        def finished(ok: bool) -> None:
+            self._print_printer = None
+            self._set_status("Sent to printer" if ok else "Printing failed", 4000)
+
+        try:
+            page.print(printer, finished)
+        except Exception:
+            try:
+                page.print(printer)
+            except Exception:
+                try:
+                    view.print_(printer)
+                except Exception:
+                    self._print_printer = None
+                    self._set_status("Printing isn't available on this system", 3500)
+
+    def save_page(self) -> None:
+        view = self.active_view()
+        page = view.page() if view is not None else None
+        if view is None or page is None:
+            return
+        try:
+            uri = view.url().toString()
+        except Exception:
+            uri = ""
+        if not (is_web_url(uri) or uri.startswith("file://")):
+            self._set_status("Only web pages and local files can be saved", 3000)
+            return
+        title = view.title() or host_of(uri) or "page"
+        suggested = str(
+            Path(get_download_dir(self.store.data)) / f"{safe_filename(title, 'page')}.mhtml"
+        )
+        try:
+            path, _selected = QFileDialog.getSaveFileName(
+                self,
+                "Save page",
+                suggested,
+                "Web page, single file (*.mhtml);;HTML (*.html);;All files (*)",
+            )
+        except Exception:
+            path = ""
+        if not path:
+            return
+        if not Path(path).suffix:
+            path += ".mhtml"
+        fmt = _save_page_format(page)
+        try:
+            if fmt is not None:
+                page.save(path, fmt)
+            else:
+                page.save(path)
+            self._set_status(f"Saving {Path(path).name}…", 3000)
+        except TypeError:
+            try:
+                page.save(path)
+                self._set_status(f"Saving {Path(path).name}…", 3000)
+            except Exception:
+                self._set_status("Couldn't save that page", 3500)
+        except AttributeError:
+            try:
+                page.download(QUrl(uri))
+                self._set_status("Saving page through the download manager…", 3000)
+            except Exception:
+                self._set_status("Saving pages isn't available", 3500)
+        except Exception:
+            self._set_status("Couldn't save that page", 3500)
+
+    def view_source(self) -> None:
+        view = self.active_view()
+        page = view.page() if view is not None else None
+        if view is None or page is None:
+            return
+        try:
+            uri = view.url().toString()
+        except Exception:
+            uri = ""
+        if not (is_web_url(uri) or uri.startswith("file://")):
+            self._set_status("Source is only available for web pages", 3000)
+            return
+
+        def done(source: str) -> None:
+            self._show_source_view(view, uri, source or "", new_tab=True)
+
+        try:
+            page.toHtml(done)
+        except Exception:
+            self._set_status("Couldn't read the page source", 3500)
+
+    def _show_source_view(
+        self,
+        view: QWebEngineView,
+        uri: str,
+        source: str,
+        new_tab: bool = False,
+    ) -> None:
+        if new_tab:
+            try:
+                view = self.open_tab(None, switch_to=True, show_start=False)
+            except Exception:
+                pass
+        try:
+            page = view.page()
+        except RuntimeError:
+            return
+        if page is None:
+            return
+        text = source or ""
+        if len(text) > 4_000_000:
+            text = text[:4_000_000] + "\n<!-- source truncated by Vela -->"
+        page.source_text = text
+        page.source_url = uri
+        page.internal_page = "source"
+        page.error_url = ""
+        try:
+            view.setZoomFactor(self._zoomed)
+        except Exception:
+            pass
+        page.setHtml(self._render("source", source=text, source_url=uri))
+        if view is self.active_view():
+            self._sync_from_active()
+            self._set_status("Showing page source", 2000)
+
+    # -- context menu ------------------------------------------------------
+
+    def extend_context_menu(self, view: QWebEngineView, menu: QMenu) -> None:
+        page = view.page()
+        request = _context_request(page) if page is not None else None
+
+        def url_of(getter: str) -> str:
+            try:
+                value = getattr(request, getter)() if request is not None else None
+                return value.toString() if value is not None and value.isValid() else ""
+            except Exception:
+                return ""
+
+        link = url_of("linkUrl")
+        media = url_of("mediaUrl")
+        try:
+            selection = (request.selectedText() or "").strip() if request is not None else ""
+        except Exception:
+            selection = ""
+
+        def add(label: str, callback: Any) -> None:
+            try:
+                action = menu.addAction(label)
+                action.triggered.connect(lambda _checked=False: callback())
+            except Exception:
+                pass
+
+        menu.addSeparator()
+        if link:
+            add("Open Link in New Tab", lambda: self.open_tab(link))
+            add("Open Link in New Window", lambda: self.app.open_window([link]))
+            add("Open Link in Private Window", lambda: self.app.open_private_window([link]))
+            add("Copy Link Address", lambda: QApplication.clipboard().setText(link))
+        if media:
+            add("Open Image in New Tab", lambda: self.open_tab(media))
+            add("Save Image", lambda: page.download(QUrl(media)) if page else None)
+        if selection:
+            snippet = " ".join(selection.split())[:40]
+            add(
+                f'Search for "{snippet}"',
+                lambda: self.open_tab(search_url(selection[:500], self.store.search_engine)),
+            )
+        menu.addSeparator()
+        add("View Page Source", self.view_source)
+        add("Save Page…", self.save_page)
+        add("Print…", self.print_page)
+
     # -- signals -----------------------------------------------------------
 
     def _on_title(self, view: QWebEngineView, title: str) -> None:
@@ -826,6 +1132,8 @@ class VelaQtWindow(QMainWindow):
                 uri = view.url().toString()
             except Exception:
                 uri = ""
+            if is_web_url(uri):
+                self._apply_site_zoom(view, uri)
             if (
                 is_web_url(uri)
                 and not page.internal_page
@@ -862,7 +1170,7 @@ class VelaQtWindow(QMainWindow):
         self._sync_star(shown)
         self.back_button.setEnabled(view.history().canGoBack())
         self.forward_button.setEnabled(view.history().canGoForward())
-        self.zoom_label.setText(f"{round(self._zoomed * 100)}%")
+        self._sync_zoom_label()
         self._update_window_title(view.title())
         self._update_reload_button()
 
@@ -1009,26 +1317,81 @@ class VelaQtWindow(QMainWindow):
     # -- zoom / view -------------------------------------------------------
 
     def zoom_in(self) -> None:
-        self._set_zoom(self._zoomed + 0.1)
+        self._set_zoom(self._effective_zoom() + 0.1)
 
     def zoom_out(self) -> None:
-        self._set_zoom(self._zoomed - 0.1)
+        self._set_zoom(self._effective_zoom() - 0.1)
 
     def reset_zoom(self) -> None:
+        view = self.active_view()
+        uri = self._current_uri()
+        if view is not None and is_web_url(uri):
+            self.store.set("site_zoom", without_site_zoom(dict(self.store.data), uri))
+            try:
+                view.setZoomFactor(1.0)
+            except Exception:
+                pass
+            self._sync_zoom_label()
+            self._set_status("Zoom reset for this site", 1500)
+            return
         self._set_zoom(1.0)
 
+    def _current_uri(self) -> str:
+        view = self.active_view()
+        if view is None:
+            return ""
+        try:
+            return view.url().toString()
+        except Exception:
+            return ""
+
+    def _effective_zoom(self) -> float:
+        view = self.active_view()
+        if view is not None:
+            try:
+                return float(view.zoomFactor())
+            except Exception:
+                pass
+        return site_zoom_for(self.store.data, self._current_uri())
+
+    def _sync_zoom_label(self) -> None:
+        self.zoom_label.setText(f"{round(self._effective_zoom() * 100)}%")
+
+    def _apply_site_zoom(self, view: QWebEngineView, uri: str) -> None:
+        try:
+            view.setZoomFactor(site_zoom_for(self.store.data, uri))
+        except Exception:
+            pass
+
     def _set_zoom(self, value: float) -> None:
-        self._zoomed = clamp_zoom(value)
-        for index in range(self.tabs.count()):
-            widget = self.tabs.widget(index)
-            if isinstance(widget, QWebEngineView):
+        target = clamp_zoom(value)
+        view = self.active_view()
+        uri = self._current_uri()
+        if view is not None and is_web_url(uri):
+            self.store.set("site_zoom", with_site_zoom(dict(self.store.data), uri, target))
+            try:
+                view.setZoomFactor(target)
+            except Exception:
+                pass
+        else:
+            self._zoomed = target
+            self.store.set("zoom_level", target)
+            mapping = self.store.get("site_zoom") or {}
+            for index in range(self.tabs.count()):
+                widget = self.tabs.widget(index)
+                if not isinstance(widget, QWebEngineView):
+                    continue
                 try:
-                    widget.setZoomFactor(self._zoomed)
+                    open_uri = widget.url().toString()
                 except Exception:
-                    pass
-        self.store.set("zoom_level", self._zoomed)
-        self.zoom_label.setText(f"{round(self._zoomed * 100)}%")
-        self._set_status(f"Zoom {round(self._zoomed * 100)}%", 1500)
+                    open_uri = ""
+                if not is_web_url(open_uri) or host_of(open_uri) not in mapping:
+                    try:
+                        widget.setZoomFactor(target)
+                    except Exception:
+                        pass
+        self._sync_zoom_label()
+        self._set_status(f"Zoom {round(target * 100)}%", 1500)
 
     def toggle_fullscreen(self) -> None:
         if self.isFullScreen():
@@ -1159,6 +1522,11 @@ class VelaQtWindow(QMainWindow):
                 self._set_status("History cleared", 2500)
                 self._refresh_internal({"history"})
                 return
+            if name == "copy-source":
+                if page.source_text:
+                    QApplication.clipboard().setText(page.source_text)
+                    self._set_status("Page source copied", 2000)
+                return
             if name == "clear-downloads":
                 self.downloads.clear()
                 self._refresh_internal({"downloads"})
@@ -1203,8 +1571,31 @@ class VelaQtWindow(QMainWindow):
                 if changed:
                     self._after_setting_change(key)
                 return
+            if name == "reset-site-zoom":
+                self.store.set("site_zoom", {})
+                self._zoomed = self.store.zoom()
+                for index in range(self.tabs.count()):
+                    widget = self.tabs.widget(index)
+                    if isinstance(widget, QWebEngineView):
+                        try:
+                            widget.setZoomFactor(self._zoomed)
+                        except Exception:
+                            pass
+                self._sync_zoom_label()
+                self._set_status("Zoom reset for all sites", 2500)
+                self._refresh_internal({"settings"})
+                return
             if name == "reset-settings":
                 self.store.reset()
+                self._zoomed = 1.0
+                for index in range(self.tabs.count()):
+                    widget = self.tabs.widget(index)
+                    if isinstance(widget, QWebEngineView):
+                        try:
+                            widget.setZoomFactor(1.0)
+                        except Exception:
+                            pass
+                self._sync_zoom_label()
                 self.app.apply_stylesheet()
                 self._update_bookmarks_bar()
                 self._sync_menu_checks()

@@ -178,6 +178,9 @@ SHORTCUTS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("Ctrl + F", "Find in page"),
             ("Ctrl + D", "Bookmark this page"),
+            ("Ctrl + S", "Save page"),
+            ("Ctrl + P", "Print / save as PDF"),
+            ("Ctrl + U", "View page source"),
             ("Ctrl + Shift + O", "Bookmarks"),
             ("Ctrl + H", "History"),
             ("Ctrl + J", "Downloads"),
@@ -190,7 +193,7 @@ SHORTCUTS: list[tuple[str, list[tuple[str, str]]]] = [
         [
             ("Ctrl + +", "Zoom in"),
             ("Ctrl + -", "Zoom out"),
-            ("Ctrl + 0", "Reset zoom"),
+            ("Ctrl + 0", "Reset zoom for this site"),
             ("Ctrl + Shift + B", "Bookmarks bar"),
             ("F11", "Fullscreen"),
             ("Ctrl + Q", "Quit Vela"),
@@ -228,6 +231,8 @@ class PageContext:
     engine: str = ""
     data_dir: str = ""
     config_dir: str = ""
+    source: str = ""
+    source_url: str = ""
 
     @property
     def search_engine(self) -> str:
@@ -473,6 +478,13 @@ kbd{display:inline-block;padding:2px 7px;border-radius:6px;border:1px solid var(
 .error-search input{flex:1;min-width:0;padding:9px 12px;border-radius:9px;border:1px solid var(--line-strong);background:rgba(255,255,255,.035);outline:0;font-size:12px}
 .error-search input:focus{border-color:var(--a1)}
 
+/* ----------------------------------------------------------------- source */
+.source-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:14px;flex-wrap:wrap}
+.source-toolbar .actions{display:flex;gap:8px;flex-wrap:wrap}
+.source-meta{color:var(--muted-2);font-size:11.5px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;word-break:break-all}
+.source-code{margin:0;padding:18px 20px;border:1px solid var(--line);border-radius:14px;background:#0b0f17;color:#c8d3e6;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11.5px;line-height:1.65;overflow:auto;max-height:calc(100vh - 230px);white-space:pre;tab-size:2;box-shadow:inset 0 1px 0 rgba(255,255,255,.03)}
+.source-code::selection{background:var(--a1-soft)}
+
 /* ------------------------------------------------------------------ toast */
 .toast{position:fixed;left:50%;bottom:24px;transform:translate(-50%,14px);opacity:0;pointer-events:none;padding:10px 16px;border-radius:12px;border:1px solid var(--line-strong);background:#151b28;color:#e8edf7;font-size:12px;box-shadow:0 20px 44px rgba(0,0,0,.5);transition:.2s;z-index:60;max-width:82vw}
 .toast.show{opacity:1;transform:translate(-50%,0)}
@@ -540,6 +552,7 @@ _SHARED_JS = r"""
     "vela://settings":"settings.html",
     "vela://shortcuts":"shortcuts.html",
     "vela://about":"about.html",
+    "vela://source":"source.html",
     "vela://error":"error.html"
   };
 
@@ -651,6 +664,19 @@ _SHARED_JS = r"""
   }
   updateClock();
   setInterval(updateClock, 15000);
+
+  var sourceBlock = document.getElementById("page-source");
+  if(sourceBlock){
+    sourceBlock.addEventListener("click", function(){
+      var range = document.createRange();
+      range.selectNodeContents(sourceBlock);
+      var selection = window.getSelection();
+      if(selection){
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+    });
+  }
 
   if(!PREVIEW){
     var focusTarget = document.querySelector("[data-autofocus]");
@@ -1122,6 +1148,12 @@ def _settings_page(ctx: PageContext) -> str:
         <div><div class="label">Accent colour</div><div class="desc">Tints the browser toolbar and these built-in pages.</div></div>
         <div class="control"><div class="swatches">{swatches}</div></div>
       </div>
+      <div class="setting">
+        <div><div class="label">Per-site zoom</div><div class="desc">Vela remembers zoom changes for each website. Reset them all here.</div></div>
+        <div class="control">
+          <button class="btn" type="button" data-vela="vela://reset-site-zoom">Reset all sites</button>
+        </div>
+      </div>
       {toggle("show_bookmarks_bar", "Show bookmarks bar", "A one-click row of bookmarks under the address bar.")}
       {toggle("restore_session", "Restore tabs on launch", "Reopen the tabs you had open when you last quit.")}
     </div>
@@ -1233,6 +1265,34 @@ def _shortcuts_page(ctx: PageContext) -> str:
 <div class="shortcut-grid">{cards}</div>"""
 
 
+def _source_page(ctx: PageContext) -> str:
+    source = ctx.source or ""
+    url = ctx.source_url or ""
+    size = len(source.encode("utf-8", "ignore"))
+    copy_button = (
+        '<button class="btn" type="button" data-vela="vela://copy-source">Copy source</button>'
+        if source
+        else ""
+    )
+    body = (
+        f'<pre class="source-code" id="page-source" tabindex="0" aria-label="Page source">{_t(source)}</pre>'
+        if source
+        else '<div class="note">There is no source to show for this page.</div>'
+    )
+    return f"""<div class="page-head">
+  <div><div class="eyebrow">Developer</div><h1>Page source</h1>
+  <p>The live DOM exactly as the rendering engine sees it.</p></div>
+</div>
+<div class="source-toolbar">
+  <span class="source-meta">{_t(url)} · {size:,} bytes</span>
+  <div class="actions">
+    {copy_button}
+    {f'<a class="btn" data-vela="{_e(build_vela_url("open", url=url))}" href="#">{_icon("arrow-up-right", 14)}Open page</a>' if url else ""}
+  </div>
+</div>
+{body}"""
+
+
 def _about_page(ctx: PageContext) -> str:
     return f"""<div class="page-head">
   <div><div class="eyebrow">About</div><h1>About Vela</h1>
@@ -1303,6 +1363,7 @@ _BUILDERS = {
     "settings": _settings_page,
     "shortcuts": _shortcuts_page,
     "about": _about_page,
+    "source": _source_page,
     "error": _error_page,
     "blank": _blank_page,
 }
@@ -1382,6 +1443,24 @@ def write_preview(directory: Path | str) -> list[Path]:
         path = target / ("index.html" if page == "start" else f"{page}.html")
         path.write_text(html_text, encoding="utf-8")
         written.append(path)
+    source_demo = dict(demo)
+    source_demo.update(
+        {
+            "source": (
+                "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n"
+                "  <title>Vela — demo source</title>\n</head>\n<body>\n"
+                "  <main class=\"hero\">\n    <h1>Hello from the demo page</h1>\n"
+                "    <p>This is how Vela shows the live DOM behind <code>Ctrl + U</code>.</p>\n"
+                "  </main>\n</body>\n</html>"
+            ),
+            "source_url": "https://example.com/demo",
+        }
+    )
+    source_html = render_page("source", **source_demo)
+    source_path = target / "source.html"
+    source_path.write_text(source_html, encoding="utf-8")
+    written.append(source_path)
+
     error_demo = dict(demo)
     error_demo["error"] = {
         "title": "Can't reach this site",

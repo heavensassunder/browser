@@ -3,7 +3,7 @@
 set -euo pipefail
 
 REPO_DIR="$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-VERSION="1.0.0"
+VERSION="1.1.0"
 APP_ID="vela-browser"
 OUT_DIR="$REPO_DIR/dist"
 STAGE_DIR="$OUT_DIR/deb-staging/${APP_ID}_${VERSION}_all"

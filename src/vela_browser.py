@@ -45,9 +45,13 @@ from vela_core import (
     parse_vela_url,
     prepare_runtime_env,
     pretty_url,
+    safe_filename,
     search_engine_label,
     search_url,
+    site_zoom_for,
     unique_download_path,
+    with_site_zoom,
+    without_site_zoom,
 )
 from vela_pages import render_page
 
@@ -228,6 +232,8 @@ class Tab:
     title: str = "New Tab"
     internal_page: str = ""
     error_url: str = ""
+    source_text: str = ""
+    source_url: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -450,9 +456,12 @@ class VelaWindow(Gtk.ApplicationWindow):
         self._syncing_url = False
         self._reload_source = 0
         self._context_link = ""
+        self._context_image = ""
+        self._context_selection = ""
         self._find_visible = False
         self._is_fullscreen = False
         self._syncing_menu = False
+        self._print_operation: Any = None
 
         self.set_wmclass(APP_ID, APP_NAME)
         try:
@@ -682,6 +691,10 @@ class VelaWindow(Gtk.ApplicationWindow):
         item("Zoom out", self.zoom_out)
         item("Actual size", self.reset_zoom)
         menu.append(Gtk.SeparatorMenuItem())
+        item("Save page…", self.save_page)
+        item("Print…", self.print_page)
+        item("View page source", self.view_source)
+        menu.append(Gtk.SeparatorMenuItem())
         self.menu_bookmarks_item = check(
             "Bookmarks bar", bool(self.store.get("show_bookmarks_bar")), self._set_bookmarks_bar
         )
@@ -701,24 +714,53 @@ class VelaWindow(Gtk.ApplicationWindow):
         self.menu = menu
 
     def _build_context_actions(self) -> None:
-        self._ctx_open_tab = Gio.SimpleAction.new("ctx-open-tab", None)
-        self._ctx_open_tab.connect("activate", lambda *_: self._ctx_open("tab"))
-        self.add_action(self._ctx_open_tab)
-        self._ctx_open_window = Gio.SimpleAction.new("ctx-open-window", None)
-        self._ctx_open_window.connect("activate", lambda *_: self._ctx_open("window"))
-        self.add_action(self._ctx_open_window)
-        self._ctx_copy_link = Gio.SimpleAction.new("ctx-copy-link", None)
-        self._ctx_copy_link.connect("activate", lambda *_: self._copy_text(self._context_link))
-        self.add_action(self._ctx_copy_link)
+        def action(name: str, callback: Any) -> Gio.SimpleAction:
+            entry = Gio.SimpleAction.new(name, None)
+            entry.connect("activate", lambda *_: callback())
+            self.add_action(entry)
+            return entry
+
+        self._ctx_open_tab = action("ctx-open-tab", lambda: self._ctx_open("tab"))
+        self._ctx_open_window = action("ctx-open-window", lambda: self._ctx_open("window"))
+        self._ctx_open_private = action("ctx-open-private", lambda: self._ctx_open("private"))
+        self._ctx_copy_link = action("ctx-copy-link", lambda: self._copy_text(self._context_link))
+        self._ctx_open_image = action("ctx-open-image", self._open_context_image)
+        self._ctx_save_image = action("ctx-save-image", self._save_context_image)
+        self._ctx_search_selection = action(
+            "ctx-search-selection", self._search_context_selection
+        )
+        self._ctx_source = action("ctx-source", self.view_source)
+        self._ctx_save_page = action("ctx-save-page", self.save_page)
+        self._ctx_print = action("ctx-print", self.print_page)
 
     def _ctx_open(self, target: str) -> None:
         uri = self._context_link
-        if not is_web_url(uri):
+        if not (is_web_url(uri) or is_internal_url(uri)):
             return
         if target == "window":
             self.app.open_window([uri])
+        elif target == "private":
+            self.app.open_private_window([uri])
         else:
             self.open_tab(uri)
+
+    def _open_context_image(self) -> None:
+        if is_web_url(self._context_image):
+            self.open_tab(self._context_image)
+
+    def _save_context_image(self) -> None:
+        view = self.active_view()
+        if view is not None and is_web_url(self._context_image):
+            try:
+                view.download_uri(self._context_image)
+                self._set_status("Saving image…", 2000)
+            except Exception:
+                self._set_status("Couldn't save that image", 3000)
+
+    def _search_context_selection(self) -> None:
+        text = (self._context_selection or "").strip()
+        if text:
+            self.open_tab(search_url(text[:500], self.store.search_engine))
 
     # -- actions -----------------------------------------------------------
 
@@ -760,6 +802,9 @@ class VelaWindow(Gtk.ApplicationWindow):
         self._add_action("zoom-in", self.zoom_in, ("<Primary>plus", "<Primary>equal"))
         self._add_action("zoom-out", self.zoom_out, ("<Primary>minus",))
         self._add_action("zoom-reset", self.reset_zoom, ("<Primary>0",))
+        self._add_action("save-page", self.save_page, ("<Primary>s",))
+        self._add_action("print-page", self.print_page, ("<Primary>p",))
+        self._add_action("view-source", self.view_source, ("<Primary>u",))
         self._add_action("fullscreen", self.toggle_fullscreen, ("F11",))
         self._add_action("immersive", self.toggle_immersive, ("<Primary><Shift>i",))
         self._add_action("bookmarks-bar", self.toggle_bookmarks_bar, ("<Primary><Shift>b",))
@@ -963,6 +1008,10 @@ class VelaWindow(Gtk.ApplicationWindow):
             tab.internal_page = page
             if page != "error":
                 tab.error_url = ""
+        try:
+            view.set_zoom_level(self._zoom)
+        except Exception:
+            pass
         html_text = render_page(
             page,
             settings=dict(self.store.data),
@@ -976,6 +1025,8 @@ class VelaWindow(Gtk.ApplicationWindow):
             data_dir=str(get_data_dir()),
             config_dir=str(get_config_dir()),
             error=error,
+            source=tab.source_text if (tab is not None and page == "source") else "",
+            source_url=tab.source_url if (tab is not None and page == "source") else "",
         )
         try:
             view.load_html(html_text, internal_url(page))
@@ -1064,6 +1115,187 @@ class VelaWindow(Gtk.ApplicationWindow):
             view.reload_bypass_cache()
         except Exception:
             self.reload()
+
+    # -- page tools --------------------------------------------------------
+
+    def print_page(self) -> None:
+        view = self.active_view()
+        if view is None:
+            return
+        try:
+            operation = WebKit2.PrintOperation.new(view)
+            # Keep a reference until the print job finishes; otherwise the
+            # GObject could be collected while the dialog is still printing.
+            self._print_operation = operation
+            operation.connect("finished", self._on_print_finished)
+            operation.connect("failed", self._on_print_failed)
+            response = operation.run_dialog(self)
+            try:
+                if response == WebKit2.PrintOperationResponse.CANCEL:
+                    self._print_operation = None
+            except Exception:
+                pass
+        except Exception:
+            self._print_operation = None
+            self._set_status("Printing isn't available on this system", 3500)
+
+    def _on_print_finished(self, *_args: Any) -> None:
+        self._print_operation = None
+        self._set_status("Printing finished", 3000)
+
+    def _on_print_failed(self, _operation: Any, error: Any) -> None:
+        self._print_operation = None
+        message = ""
+        try:
+            message = error.message or ""
+        except Exception:
+            pass
+        self._set_status(f"Printing failed: {message}" if message else "Printing failed", 4000)
+
+    def save_page(self) -> None:
+        view = self.active_view()
+        if view is None:
+            return
+        try:
+            uri = view.get_uri() or ""
+        except Exception:
+            uri = ""
+        if not (is_web_url(uri) or uri.startswith("file://")):
+            self._set_status("Only web pages and local files can be saved", 3000)
+            return
+        try:
+            title = view.get_title() or host_of(uri) or "page"
+        except Exception:
+            title = "page"
+        dialog = Gtk.FileChooserDialog(
+            "Save page",
+            self,
+            Gtk.FileChooserAction.SAVE,
+            ("Cancel", Gtk.ResponseType.CANCEL, "Save", Gtk.ResponseType.OK),
+        )
+        dialog.set_do_overwrite_confirmation(True)
+        try:
+            dialog.set_current_folder(str(get_download_dir(self.store.data)))
+        except Exception:
+            pass
+        dialog.set_current_name(f"{safe_filename(title, 'page')}.mhtml")
+        response = dialog.run()
+        chosen = dialog.get_filename() if response == Gtk.ResponseType.OK else ""
+        dialog.destroy()
+        if not chosen:
+            return
+        path = Path(chosen)
+        if not path.suffix:
+            path = path.with_suffix(".mhtml")
+        self._save_page_to(view, uri, path)
+
+    def _save_page_to(self, view: Any, uri: str, path: Path) -> None:
+        def finished(webview: Any, result: Any, _data: Any) -> None:
+            try:
+                saved = bool(webview.save_to_file_finish(result))
+            except Exception:
+                saved = False
+            if saved:
+                self._set_status(f"Saved page to {path.name}", 5000)
+            else:
+                self._set_status("Couldn't save that page", 4000)
+
+        try:
+            target = Gio.File.new_for_path(str(path))
+            view.save_to_file(target, WebKit2.SaveMode.MHTML, None, finished, None)
+            self._set_status(f"Saving {path.name}…")
+        except AttributeError:
+            try:
+                view.download_uri(uri)
+                self._set_status("Saving page through the download manager…", 3000)
+            except Exception:
+                self._set_status("Saving pages isn't available", 3500)
+        except Exception:
+            self._set_status("Couldn't save that page", 3500)
+
+    def view_source(self) -> None:
+        view = self.active_view()
+        if view is None:
+            return
+        try:
+            uri = view.get_uri() or ""
+        except Exception:
+            uri = ""
+        if not (is_web_url(uri) or uri.startswith("file://")):
+            self._set_status("Source is only available for web pages", 3000)
+            return
+        script = "document.documentElement.outerHTML"
+
+        def finished(webview: Any, result: Any, _data: Any) -> None:
+            try:
+                value = webview.evaluate_javascript_finish(result)
+                text = value.to_string() if value is not None else ""
+            except Exception:
+                text = ""
+            self._show_source_text(webview, uri, text, new_tab=True)
+
+        def legacy_finished(webview: Any, result: Any, _data: Any) -> None:
+            try:
+                text = webview.run_javascript_finish(result).get_js_value().to_string()
+            except Exception:
+                text = ""
+            self._show_source_text(webview, uri, text, new_tab=True)
+
+        try:
+            view.evaluate_javascript(script, -1, None, None, None, finished, None)
+        except AttributeError:
+            try:
+                view.run_javascript(script, None, legacy_finished, None)
+            except Exception:
+                self._set_status("Couldn't read the page source", 3500)
+        except Exception:
+            self._set_status("Couldn't read the page source", 3500)
+
+    def _show_source_text(
+        self, view: Any, uri: str, text: str, new_tab: bool = False
+    ) -> None:
+        source = text or ""
+        if len(source) > 4_000_000:
+            source = source[:4_000_000] + "\n<!-- source truncated by Vela -->"
+        if new_tab:
+            try:
+                view = self._create_view()
+                self._attach_tab(view, switch_to=True)
+            except Exception:
+                pass
+        tab = self._tabs.get(view)
+        if tab is not None:
+            tab.internal_page = "source"
+            tab.source_text = source
+            tab.source_url = uri
+            tab.error_url = ""
+        try:
+            view.set_zoom_level(self._zoom)
+        except Exception:
+            pass
+        html_text = render_page(
+            "source",
+            settings=dict(self.store.data),
+            bookmarks=self.bookmarks.sorted(),
+            history=self.history.sorted(),
+            downloads=self.downloads.recent(20),
+            private=self.private,
+            download_dir=str(get_download_dir(self.store.data)),
+            engine=WEBKIT_LABEL,
+            toolkit="GTK 3 + WebKit2GTK",
+            data_dir=str(get_data_dir()),
+            config_dir=str(get_config_dir()),
+            source=source,
+            source_url=uri,
+        )
+        try:
+            view.load_html(html_text, internal_url("source"))
+        except Exception:
+            self._set_status("Couldn't show the page source", 3000)
+            return
+        if view is self.active_view():
+            self._sync_from_active()
+            self._set_status("Showing page source", 2000)
 
     # -- URL bar -----------------------------------------------------------
 
@@ -1243,6 +1475,8 @@ class VelaWindow(Gtk.ApplicationWindow):
                 name, _params = parse_vela_url(uri)
                 if name != "error":
                     tab.internal_page = name
+            if is_web_url(uri):
+                self._apply_site_zoom(view, uri)
             if view is self.active_view():
                 self._sync_from_active()
         elif event == WebKit2.LoadEvent.FINISHED:
@@ -1318,19 +1552,44 @@ class VelaWindow(Gtk.ApplicationWindow):
             self._set_status("")
 
     def _on_context_menu(
-        self, _view: Any, menu: Any, _event: Any, hit_test_result: Any
+        self, view: Any, menu: Any, _event: Any, hit_test_result: Any
     ) -> bool:
-        try:
-            uri = hit_test_result.get_link_uri() if hit_test_result else ""
-        except Exception:
-            uri = ""
-        if not uri:
-            return False
-        self._context_link = uri
+        def probe(getter: str) -> str:
+            try:
+                return (getattr(hit_test_result, getter)() or "") if hit_test_result else ""
+            except Exception:
+                return ""
+
+        self._context_link = probe("get_link_uri")
+        self._context_image = probe("get_image_uri")
+        self._context_selection = probe("get_selected_text")
+
+        def add(action: Any, label: str) -> None:
+            try:
+                menu.append(WebKit2.ContextMenuItem.new_from_gaction(action, label, None))
+            except Exception:
+                try:
+                    menu.append(WebKit2.ContextMenuItem.new_from_gtk_action(action))
+                except Exception:
+                    pass
+
         try:
             menu.append(WebKit2.ContextMenuItem.new_separator())
-            for action in (self._ctx_open_tab, self._ctx_open_window, self._ctx_copy_link):
-                menu.append(WebKit2.ContextMenuItem.new_from_gtk_action(action))
+            if self._context_link:
+                add(self._ctx_open_tab, "Open Link in New Tab")
+                add(self._ctx_open_window, "Open Link in New Window")
+                add(self._ctx_open_private, "Open Link in Private Window")
+                add(self._ctx_copy_link, "Copy Link Address")
+            if self._context_image:
+                add(self._ctx_open_image, "Open Image in New Tab")
+                add(self._ctx_save_image, "Save Image")
+            if self._context_selection:
+                snippet = " ".join(self._context_selection.split())[:40]
+                add(self._ctx_search_selection, f'Search for "{snippet}"')
+            menu.append(WebKit2.ContextMenuItem.new_separator())
+            add(self._ctx_source, "View Page Source")
+            add(self._ctx_save_page, "Save Page…")
+            add(self._ctx_print, "Print…")
         except Exception:
             pass
         return False
@@ -1356,7 +1615,7 @@ class VelaWindow(Gtk.ApplicationWindow):
         self._sync_bookmark_button(uri)
         self._update_nav_buttons()
         self._update_reload_button()
-        self.zoom_button.set_label(f"{round(self._zoom * 100)}%")
+        self._sync_zoom_label()
         self._update_window_title()
 
     def _update_security_icon(self, uri: str) -> None:
@@ -1513,18 +1772,73 @@ class VelaWindow(Gtk.ApplicationWindow):
         self._set_zoom(self._zoom - 0.1)
 
     def reset_zoom(self) -> None:
-        self._set_zoom(1.0)
-
-    def _set_zoom(self, level: float) -> None:
-        self._zoom = clamp_zoom(level)
-        for view in self._tabs:
+        view = self.active_view()
+        uri = self._current_uri()
+        if view is not None and is_web_url(uri):
+            self.store.set("site_zoom", without_site_zoom(dict(self.store.data), uri))
             try:
-                view.set_zoom_level(self._zoom)
+                view.set_zoom_level(1.0)
             except Exception:
                 pass
-        self.store.set("zoom_level", self._zoom)
-        self.zoom_button.set_label(f"{round(self._zoom * 100)}%")
-        self._set_status(f"Zoom {round(self._zoom * 100)}%", 1500)
+            self._sync_zoom_label()
+            self._set_status("Zoom reset for this site", 1500)
+            return
+        self._set_zoom(1.0)
+
+    def _apply_site_zoom(self, view: Any, uri: str) -> None:
+        try:
+            view.set_zoom_level(site_zoom_for(self.store.data, uri))
+        except Exception:
+            pass
+
+    def _current_uri(self) -> str:
+        view = self.active_view()
+        if view is None:
+            return ""
+        try:
+            return view.get_uri() or ""
+        except Exception:
+            return ""
+
+    def _sync_zoom_label(self) -> None:
+        view = self.active_view()
+        level = None
+        if view is not None:
+            try:
+                level = float(view.get_zoom_level())
+            except Exception:
+                level = None
+        if level is None:
+            level = site_zoom_for(self.store.data, self._current_uri())
+        self.zoom_button.set_label(f"{round(level * 100)}%")
+
+    def _set_zoom(self, level: float) -> None:
+        target = clamp_zoom(level)
+        view = self.active_view()
+        uri = self._current_uri()
+        if view is not None and is_web_url(uri):
+            # Chrome-style per-site zoom: only this site changes.
+            self.store.set("site_zoom", with_site_zoom(dict(self.store.data), uri, target))
+            try:
+                view.set_zoom_level(target)
+            except Exception:
+                pass
+        else:
+            self._zoom = target
+            self.store.set("zoom_level", target)
+            mapping = self.store.get("site_zoom") or {}
+            for open_view in self._tabs:
+                try:
+                    open_uri = open_view.get_uri() or ""
+                except Exception:
+                    open_uri = ""
+                if not is_web_url(open_uri) or host_of(open_uri) not in mapping:
+                    try:
+                        open_view.set_zoom_level(target)
+                    except Exception:
+                        pass
+        self._sync_zoom_label()
+        self._set_status(f"Zoom {round(target * 100)}%", 1500)
 
     def _apply_always_on_top(self) -> None:
         try:
@@ -1805,6 +2119,12 @@ class VelaWindow(Gtk.ApplicationWindow):
                 self._set_status("History cleared", 2500)
                 self._refresh_internal({"history"})
                 return
+            if name == "copy-source":
+                tab = self._tabs.get(view)
+                if tab is not None and tab.source_text:
+                    self._copy_text(tab.source_text)
+                    self._set_status("Page source copied", 2000)
+                return
             if name == "clear-downloads":
                 self.downloads.clear()
                 self._refresh_internal({"downloads"})
@@ -1857,8 +2177,27 @@ class VelaWindow(Gtk.ApplicationWindow):
                 else:
                     self._set_status("That setting couldn't be saved", 2500)
                 return
+            if name == "reset-site-zoom":
+                self.store.set("site_zoom", {})
+                self._zoom = self.store.zoom()
+                for open_view in self._tabs:
+                    try:
+                        open_view.set_zoom_level(self._zoom)
+                    except Exception:
+                        pass
+                self._sync_zoom_label()
+                self._set_status("Zoom reset for all sites", 2500)
+                self._refresh_internal({"settings"})
+                return
             if name == "reset-settings":
                 self.store.reset()
+                self._zoom = 1.0
+                for open_view in self._tabs:
+                    try:
+                        open_view.set_zoom_level(1.0)
+                    except Exception:
+                        pass
+                self._sync_zoom_label()
                 self.app.reload_chrome_css()
                 self._apply_always_on_top()
                 self._update_url_placeholder()
@@ -1919,6 +2258,8 @@ class VelaWindow(Gtk.ApplicationWindow):
             return
         tab = self._tabs.get(view)
         if tab is None or not tab.internal_page or tab.internal_page == "error":
+            return
+        if tab.internal_page == "source" and not tab.source_text:
             return
         self._show_internal(view, tab.internal_page)
 

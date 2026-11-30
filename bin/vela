@@ -134,7 +134,11 @@ EOF
       exit 0
       ;;
     -v|--version)
-      echo "Vela ${VELA_VERSION:-1.0.0}"
+      vela_version=""
+      if [ -f "$SRC_DIR/vela_core.py" ]; then
+        vela_version="$(PYTHONPATH="$SRC_DIR" python3 -c 'import vela_core; print(vela_core.VERSION)' 2>/dev/null || true)"
+      fi
+      echo "Vela ${vela_version:-${VELA_VERSION:-1.1.0}}"
       exit 0
       ;;
     --check-engine)

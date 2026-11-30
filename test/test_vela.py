@@ -170,6 +170,26 @@ class URLTests(unittest.TestCase):
         self.assertEqual(core.initial_of("Arena"), "A")
         self.assertEqual(core.initial_of("  "), "•")
 
+    def test_site_zoom_helpers(self) -> None:
+        settings = {"zoom_level": 1.1, "site_zoom": {}}
+        self.assertEqual(core.site_zoom_for(settings, "https://example.com/a"), 1.1)
+        mapping = core.with_site_zoom(settings, "https://www.example.com/a", 1.6)
+        self.assertEqual(mapping["example.com"], 1.6)
+        settings["site_zoom"] = mapping
+        self.assertEqual(core.site_zoom_for(settings, "https://example.com/b"), 1.6)
+        self.assertEqual(core.site_zoom_for(settings, "https://other.test"), 1.1)
+        cleared = core.without_site_zoom(settings, "https://example.com/b")
+        self.assertEqual(cleared, {})
+        self.assertEqual(
+            core.clean_site_zoom({"WWW.Example.com/x": 9, "bad": "nope", "ok.test": 0.1}),
+            {"example.com": 3.0, "ok.test": 0.5},
+        )
+
+    def test_safe_filename(self) -> None:
+        self.assertEqual(core.safe_filename("My: page / draft?"), "My_ page _ draft_")
+        self.assertEqual(core.safe_filename(""), "page")
+        self.assertEqual(core.safe_filename("   "), "page")
+
     def test_local_paths_become_file_urls(self) -> None:
         with tempfile.NamedTemporaryFile(suffix=".html") as handle:
             result = core.normalize_navigation_input(handle.name)
@@ -530,6 +550,20 @@ class PageTests(unittest.TestCase):
         html_text = self.render("shortcuts")
         self.assertIn("Ctrl + T", html_text)
         self.assertIn("F11", html_text)
+        for shortcut in ("Ctrl + S", "Ctrl + P", "Ctrl + U"):
+            self.assertIn(shortcut, html_text)
+
+    def test_source_page_escapes_markup(self) -> None:
+        html_text = self.render(
+            "source",
+            source='<h1>Hello & goodbye</h1><script>alert("x")</script>',
+            source_url="https://example.com/a?b=1&c=2",
+        )
+        self.assertIn("&lt;script&gt;", html_text)
+        self.assertNotIn('<script>alert("x")</script>', html_text)
+        self.assertIn("https://example.com/a?b=1&amp;c=2", html_text)
+        self.assertIn("Copy source", html_text)
+        self.assertIn('id="page-source"', html_text)
 
     def test_about_page(self) -> None:
         html_text = self.render("about")
@@ -556,7 +590,7 @@ class PageTests(unittest.TestCase):
     def test_write_preview(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             written = pages.write_preview(tmp)
-            self.assertEqual(len(written), 8)
+            self.assertEqual(len(written), 9)
             for path in written:
                 self.assertTrue(path.is_file())
                 self.assertGreater(path.stat().st_size, 5000)

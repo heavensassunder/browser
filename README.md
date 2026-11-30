@@ -30,7 +30,11 @@ external browser dependency — but Vela browses the whole web rather than a sin
 - **Tabs that behave** — favicons, titles, background tab opening for `target=_blank` links,
   popup handling, per-tab back/forward state.
 - **Find in page** with match count, next/previous and `Esc` to close.
-- **Zoom** (50 %–300 %), persisted across launches, with a click-to-reset indicator.
+- **Zoom** (50 %–300 %) remembered **per site**, with a click-to-reset indicator.
+- **Save page** as a single `.mhtml` file, **print / print to PDF** (`Ctrl+P` opens the native
+  GTK or Qt print dialog), and **view the live DOM** in a readable source view.
+- **Rich right-click menu** — open links in a tab/window/private window, copy the link, open or
+  save images, and search for the selected text.
 - **Fullscreen** (`F11`) and **immersive mode** (`Ctrl+Shift+I`) that hides all chrome.
 - **Always on top**, **bookmarks bar**, and a keyboard-first menu.
 - **Downloads** with collision-safe filenames, progress, and a downloads manager.
@@ -115,7 +119,7 @@ vela --help                 # all options
 
 ```bash
 ./build.sh
-sudo apt install ./dist/vela-browser_1.0.0_all.deb
+sudo apt install ./dist/vela-browser_1.1.0_all.deb
 ```
 
 The package depends on `python3-gi`, `gir1.2-gtk-3.0` and WebKit2GTK (or QtWebEngine), creates
@@ -143,7 +147,9 @@ xdg-settings set default-web-browser vela-browser.desktop
 | `Ctrl + Shift + N` | Private window | `Ctrl + Shift + B` | Bookmarks bar |
 | `Alt + ← / →` | Back / forward | `Ctrl + Shift + I` | Immersive mode |
 | `Ctrl + R` | Reload | `F11` | Fullscreen |
-| `Ctrl + Shift + R` | Hard reload | `Ctrl + + / - / 0` | Zoom in / out / reset |
+| `Ctrl + Shift + R` | Hard reload | `Ctrl + + / - / 0` | Zoom in / out / reset (per site) |
+| `Ctrl + S` | Save page | `Ctrl + P` | Print / save as PDF |
+| `Ctrl + U` | View page source | | |
 | `Alt + Home` | Home | `Ctrl + Q` | Quit |
 | `Esc` | Stop loading / close find / leave immersive | | |
 
@@ -162,6 +168,7 @@ The same table lives inside the browser at `vela://shortcuts`.
 | `vela://settings` | Appearance, search, home page, privacy, downloads |
 | `vela://shortcuts` | Keyboard reference |
 | `vela://about` | Version, engine and data locations |
+| `vela://source` | Live page source (opened with `Ctrl+U`) |
 
 The pages are generated locally by `src/vela_pages.py` and talk to the browser through
 `vela://` actions. They are fully offline and contain no external scripts, fonts or images.
