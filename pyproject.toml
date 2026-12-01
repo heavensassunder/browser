@@ -1,0 +1,16 @@
+[tool.ruff]
+line-length = 100
+target-version = "py38"
+extend-exclude = ["preview", "dist", "build"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM"]
+ignore = [
+    "E501",   # long HTML/CSS lines are intentional
+    "B008",   # function calls in argument defaults (dataclass fields)
+    "SIM108", # ternary is not always clearer
+    "SIM105", # try/except/pass is clearer for optional GTK/WebKit calls
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["vela_core", "vela_pages", "vela_browser", "vela_qt_browser"]

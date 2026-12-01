@@ -1,0 +1,28 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Vela
+GenericName=Web Browser
+Comment=A fast, native web browser for Linux
+Exec=@EXEC_PATH@ %U
+TryExec=@EXEC_PATH@
+Icon=@ICON_VALUE@
+Terminal=false
+Categories=Network;WebBrowser;
+Keywords=browser;web;internet;vela;
+StartupNotify=true
+StartupWMClass=vela-browser
+MimeType=x-scheme-handler/vela;text/html;application/xhtml+xml;
+Actions=NewWindow;PrivateWindow;NewTab;
+
+[Desktop Action NewWindow]
+Name=New Window
+Exec=@EXEC_PATH@ --new-window
+
+[Desktop Action PrivateWindow]
+Name=New Private Window
+Exec=@EXEC_PATH@ --private
+
+[Desktop Action NewTab]
+Name=New Tab
+Exec=@EXEC_PATH@ vela://start
