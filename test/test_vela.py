@@ -665,6 +665,15 @@ class ConsistencyTests(unittest.TestCase):
             self.assertIn(f'"{command}"', gtk_source, f"GTK does not handle {command}")
             self.assertIn(f'"{command}"', qt_source, f"Qt does not handle {command}")
 
+    def test_internal_pages_never_load_with_a_vela_base_uri(self) -> None:
+        """Regression: a vela:// base URI made some WebKit builds reload in a loop."""
+        gtk_source = (SRC / "vela_browser.py").read_text(encoding="utf-8")
+        self.assertNotIn("load_html(html_text, internal_url", gtk_source)
+        self.assertNotIn('load_html("<!DOCTYPE html><title>New Tab</title>", internal_url', gtk_source)
+        self.assertIn("view.load_html(html_text)", gtk_source)
+        self.assertIn("_display_url", gtk_source)
+        self.assertIn("_render_stamps", gtk_source)
+
     def test_internal_pages_exist(self) -> None:
         for page in core.INTERNAL_PAGES:
             html_text = pages.render_page(page, **sample_data())

@@ -9,7 +9,9 @@ WebKit2GTK tyre is unavailable but QtWebEngine is installed.
 from __future__ import annotations
 
 import html
+import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -313,6 +315,7 @@ class VelaQtPage(QWebEnginePage):
         self.error_url = ""
         self.source_text = ""
         self.source_url = ""
+        self.ignore_blank_until = 0.0
         try:
             for name in (
                 "JavascriptEnabled",
@@ -458,6 +461,7 @@ class VelaQtWindow(QMainWindow):
         self._status_token = 0
         self._find_visible = False
         self._zoomed = self.store.zoom()
+        self._render_stamps: list[float] = []
         self._chrome_visible = True
         self._syncing_url = False
 
@@ -780,6 +784,7 @@ class VelaQtWindow(QMainWindow):
             return
         page.internal_page = ""
         page.error_url = ""
+        page.ignore_blank_until = time.time() + 1.5
         if is_web_url(text) or text.startswith(("file://", "about:")):
             view.load(QUrl(text))
         else:
@@ -811,6 +816,14 @@ class VelaQtWindow(QMainWindow):
         )
 
     def _show_internal_view(self, view: QWebEngineView, page_name: str) -> None:
+        now = time.time()
+        self._render_stamps = [stamp for stamp in self._render_stamps if now - stamp < 2.0]
+        self._render_stamps.append(now)
+        if len(self._render_stamps) > 12:
+            self._debug(f"internal render storm on {page_name}; skipping render")
+            self._set_status("Vela stopped a reload loop — press Ctrl+R to retry", 5000)
+            return
+        self._debug(f"render internal page {page_name}")
         page = view.page()
         if page is None:
             return
@@ -869,8 +882,21 @@ class VelaQtWindow(QMainWindow):
 
     def reload(self) -> None:
         view = self.active_view()
-        if view is not None:
-            view.reload()
+        if view is None:
+            return
+        page = view.page()
+        if page is not None and page.internal_page and not view.isLoading():
+            if page.internal_page == "source" and page.source_text:
+                self._show_source_view(view, page.source_url, page.source_text)
+                return
+            if page.internal_page == "error":
+                if page.error_url:
+                    self._navigate_view(view, page.error_url)
+                return
+            if page.internal_page != "blank":
+                self._show_internal_view(view, page.internal_page)
+                return
+        view.reload()
 
     def hard_reload(self) -> None:
         view = self.active_view()
@@ -1100,10 +1126,43 @@ class VelaQtWindow(QMainWindow):
             pass
 
     def _on_url_changed(self, view: QWebEngineView) -> None:
+        try:
+            current = view.url().toString()
+            loading = view.isLoading()
+        except Exception:
+            current, loading = "", False
+        page = view.page()
+        if page is not None and not page.internal_page and current == "about:blank" and not loading:
+            QTimer.singleShot(0, lambda v=view: self._recover_blank(v))
         if view is self.active_view():
             self._sync_from_active()
 
+    def _recover_blank(self, view: QWebEngineView) -> None:
+        try:
+            page = view.page()
+        except RuntimeError:
+            return
+        if page is None or page.internal_page:
+            return
+        if time.time() < page.ignore_blank_until:
+            return
+        try:
+            current = view.url().toString()
+        except Exception:
+            return
+        if current == "about:blank" and not view.isLoading():
+            self._show_internal_view(view, "start")
+
+    @staticmethod
+    def _debug(message: str) -> None:
+        if os.environ.get("VELA_DEBUG"):
+            print(f"vela: {message}", file=sys.stderr)
+
     def _on_load_started(self, view: QWebEngineView) -> None:
+        try:
+            self._debug(f"load started uri={view.url().toString()!r}")
+        except Exception:
+            pass
         if view is not self.active_view():
             return
         self.progress.show()

@@ -119,7 +119,7 @@ vela --help                 # all options
 
 ```bash
 ./build.sh
-sudo apt install ./dist/vela-browser_1.1.0_all.deb
+sudo apt install ./dist/vela-browser_1.1.1_all.deb
 ```
 
 The package depends on `python3-gi`, `gir1.2-gtk-3.0` and WebKit2GTK (or QtWebEngine), creates
@@ -219,6 +219,20 @@ The GTK front-end (`src/vela_browser.py`) is the primary UI. If WebKit2GTK canno
 
 **“Vela needs a graphical session”** — launch it from your desktop session, or run
 `xvfb-run vela` on a headless machine.
+
+**A tab or the start page keeps flashing / reloading** — Vela now loads its built-in pages
+without a custom-scheme base URI, which used to make some WebKitGTK builds retry the page in a
+loop. If anything still flickers, launch with diagnostics:
+
+```bash
+VELA_DEBUG=1 vela
+```
+
+and, for GPU/compositing artefacts (common on VMs, NVIDIA and Wayland):
+
+```bash
+WEBKIT_DISABLE_COMPOSITING_MODE=1 vela
+```
 
 **Blank window on a VM / VNC / Termux-PRoot** — Vela sets `WEBKIT_DISABLE_DMABUF_RENDERER=1`
 and the WebKit sandbox override automatically in those environments. You can also start it with:
