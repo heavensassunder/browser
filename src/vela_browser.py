@@ -8,6 +8,7 @@ in :mod:`vela_core`, and every built-in page is rendered by :mod:`vela_pages`.
 from __future__ import annotations
 
 import html
+import os
 import sys
 import time
 from dataclasses import dataclass
@@ -234,6 +235,9 @@ class Tab:
     error_url: str = ""
     source_text: str = ""
     source_url: str = ""
+    last_vela_failure: str = ""
+    last_vela_failure_at: float = 0.0
+    ignore_blank_until: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -462,6 +466,7 @@ class VelaWindow(Gtk.ApplicationWindow):
         self._is_fullscreen = False
         self._syncing_menu = False
         self._print_operation: Any = None
+        self._render_stamps: list[float] = []
 
         self.set_wmclass(APP_ID, APP_NAME)
         try:
@@ -925,6 +930,24 @@ class VelaWindow(Gtk.ApplicationWindow):
         view = self.active_view()
         return self._tabs.get(view) if view else None
 
+    @staticmethod
+    def _debug(message: str) -> None:
+        if os.environ.get("VELA_DEBUG"):
+            print(f"vela: {message}", file=sys.stderr)
+
+    def _display_url(self, view: Any) -> str:
+        """The URL to show for a view: internal pages live at about:blank."""
+        tab = self._tabs.get(view)
+        if tab is not None and tab.internal_page:
+            if tab.internal_page == "error":
+                return tab.error_url
+            return internal_url(tab.internal_page)
+        try:
+            uri = view.get_uri() or ""
+        except Exception:
+            uri = ""
+        return "" if uri == "about:blank" else uri
+
     def _close_tab(self, view: Any) -> None:
         if self._closing:
             return
@@ -933,10 +956,7 @@ class VelaWindow(Gtk.ApplicationWindow):
             return
         tab = self._tabs.get(view)
         if tab is not None:
-            try:
-                uri = view.get_uri() or ""
-            except Exception:
-                uri = ""
+            uri = self._display_url(view)
             if uri:
                 self._closed_tabs.append(uri)
                 del self._closed_tabs[:-20]
@@ -986,7 +1006,7 @@ class VelaWindow(Gtk.ApplicationWindow):
             elif name == "blank":
                 if tab:
                     tab.internal_page = "blank"
-                view.load_html("<!DOCTYPE html><title>New Tab</title>", internal_url("blank"))
+                view.load_html("<!DOCTYPE html><title>New Tab</title>")
             else:
                 if tab:
                     tab.internal_page = tab.internal_page or "start"
@@ -995,6 +1015,7 @@ class VelaWindow(Gtk.ApplicationWindow):
         if tab is not None:
             tab.internal_page = ""
             tab.error_url = ""
+            tab.ignore_blank_until = time.time() + 1.5
         if is_web_url(text) or text.startswith(("file://", "about:")):
             view.load_uri(text)
         else:
@@ -1003,6 +1024,13 @@ class VelaWindow(Gtk.ApplicationWindow):
             )
 
     def _show_internal(self, view: Any, page: str, error: dict[str, str] | None = None) -> None:
+        now = time.time()
+        self._render_stamps = [stamp for stamp in self._render_stamps if now - stamp < 2.0]
+        self._render_stamps.append(now)
+        if len(self._render_stamps) > 12:
+            self._debug(f"internal render storm on {page}; skipping render")
+            self._set_status("Vela stopped a reload loop — press Ctrl+R to retry", 5000)
+            return
         tab = self._tabs.get(view)
         if tab is not None:
             tab.internal_page = page
@@ -1028,8 +1056,12 @@ class VelaWindow(Gtk.ApplicationWindow):
             source=tab.source_text if (tab is not None and page == "source") else "",
             source_url=tab.source_url if (tab is not None and page == "source") else "",
         )
+        self._debug(f"render internal page {page}")
         try:
-            view.load_html(html_text, internal_url(page))
+            # Load without a vela:// base URI. Some WebKit builds emit a policy
+            # decision (or an unsupported-protocol failure) for the base URI,
+            # which used to re-enter this method and flash the tab.
+            view.load_html(html_text)
         except Exception:
             pass
 
@@ -1099,11 +1131,26 @@ class VelaWindow(Gtk.ApplicationWindow):
         view = self.active_view()
         if view is None:
             return
+        tab = self._tabs.get(view)
         try:
             if view.is_loading():
                 view.stop_loading()
-            else:
-                view.reload()
+                return
+        except Exception:
+            pass
+        if tab is not None and tab.internal_page:
+            if tab.internal_page == "source" and tab.source_text:
+                self._show_source_text(view, tab.source_url, tab.source_text)
+                return
+            if tab.internal_page == "error":
+                if tab.error_url:
+                    self._navigate_view(view, tab.error_url)
+                return
+            if tab.internal_page != "blank":
+                self._show_internal(view, tab.internal_page)
+                return
+        try:
+            view.reload()
         except Exception:
             pass
 
@@ -1289,7 +1336,7 @@ class VelaWindow(Gtk.ApplicationWindow):
             source_url=uri,
         )
         try:
-            view.load_html(html_text, internal_url("source"))
+            view.load_html(html_text)
         except Exception:
             self._set_status("Couldn't show the page source", 3000)
             return
@@ -1402,6 +1449,21 @@ class VelaWindow(Gtk.ApplicationWindow):
 
     def _on_notify_uri(self, view: Any, _pspec: Any) -> None:
         tab = self._tabs.get(view)
+        try:
+            current = view.get_uri() or ""
+            loading = bool(view.is_loading())
+        except Exception:
+            current, loading = "", False
+        if (
+            tab is not None
+            and not tab.internal_page
+            and current == "about:blank"
+            and not loading
+            and time.time() > tab.ignore_blank_until
+        ):
+            # Back/forward landed on one of our internal pages (they are loaded
+            # as about:blank documents), or the tab is genuinely blank.
+            self._show_internal(view, "start")
         if tab is not None:
             try:
                 tab.title_label.set_tooltip_text(view.get_uri() or tab.title)
@@ -1462,6 +1524,7 @@ class VelaWindow(Gtk.ApplicationWindow):
             uri = view.get_uri() or ""
         except Exception:
             uri = ""
+        self._debug(f"load event {event} uri={uri!r}")
         if event == WebKit2.LoadEvent.STARTED:
             if view is self.active_view():
                 self.progress.show()
@@ -1510,6 +1573,24 @@ class VelaWindow(Gtk.ApplicationWindow):
             # a policy decision for vela:// links. Handle the action here instead.
             tab = self._tabs.get(view)
             if (tab is not None and tab.internal_page) or self._page_is_internal(view):
+                target = internal_url(tab.internal_page) if tab and tab.internal_page else ""
+                if target and failing_uri.split("?")[0] == target:
+                    # The page we are already showing was rejected as a URL.
+                    # Re-rendering it here would loop forever.
+                    self._debug(f"ignoring self-referential load failure {failing_uri}")
+                    return True
+                now = time.time()
+                if (
+                    tab is not None
+                    and tab.last_vela_failure == failing_uri
+                    and now - tab.last_vela_failure_at < 1.5
+                ):
+                    self._debug(f"ignoring repeated load failure {failing_uri}")
+                    return True
+                if tab is not None:
+                    tab.last_vela_failure = failing_uri
+                    tab.last_vela_failure_at = now
+                self._debug(f"dispatching action from load failure {failing_uri}")
                 self._handle_vela(failing_uri, view)
             return True
         if not failing_uri:
@@ -1603,10 +1684,7 @@ class VelaWindow(Gtk.ApplicationWindow):
         view = self.active_view()
         if view is None:
             return
-        try:
-            uri = view.get_uri() or ""
-        except Exception:
-            uri = ""
+        uri = self._display_url(view)
         if not self.url_entry.has_focus():
             self._syncing_url = True
             self.url_entry.set_text(uri)
@@ -2450,11 +2528,11 @@ class VelaWindow(Gtk.ApplicationWindow):
             maximized = False
         tabs: list[str] = []
         for view in self._tabs:
-            try:
-                uri = view.get_uri() or ""
-            except Exception:
-                uri = ""
-            if uri and not uri.startswith("vela://error"):
+            tab = self._tabs.get(view)
+            if tab is not None and tab.internal_page == "error":
+                continue
+            uri = self._display_url(view)
+            if uri:
                 tabs.append(uri)
         patch: dict[str, Any] = {
             "width": max(720, int(width)),

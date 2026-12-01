@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, quote, quote_plus, urlparse
 APP_NAME = "Vela"
 APP_ID = "vela-browser"
 APP_TAGLINE = "A fast, native web browser for Linux"
-VERSION = "1.1.0"
+VERSION = "1.1.1"
 SCHEME = "vela"
 START_PAGE = "vela://start"
 NEW_TAB_PAGE = START_PAGE
