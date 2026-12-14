@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ExcelPilot</string>
+    <string name="ime_name">ExcelPilot keyboard</string>
+    <string name="probe_title">Test Tab and Enter</string>
+    <string name="start_typing">Start</string>
+    <string name="pause">Pause</string>
+    <string name="resume">Resume</string>
+    <string name="stop">Stop</string>
+</resources>

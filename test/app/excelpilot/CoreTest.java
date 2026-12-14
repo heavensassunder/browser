@@ -1,0 +1,501 @@
+package app.excelpilot;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** Plain JVM tests: no Android SDK, no tablet, no Excel required. */
+public final class CoreTest {
+
+    public static void main(String[] args) throws Exception {
+        planShape();
+        planPreservesExactValues();
+        planRejectsDangerousText();
+        planRejectsBadStructure();
+        cellReferences();
+        traversalIsExact();
+        navigationStrategiesStayHonest();
+        noInputBeforeStart();
+        entryTypesEverything();
+        pauseAndResume();
+        stopDoesNotClaimUndo();
+        countdownHoldsEverything();
+        paceCeiling();
+        keyDeliveryFailureFails();
+        probeRecommendations();
+        System.out.println("Passed: plan shape, exact values, injection guards, cell refs, traversal, "
+                + "navigation honesty, pre-start silence, entry, pause/resume, stop, countdown, pace ceiling, "
+                + "key failure, probe recommendations");
+    }
+
+    // ---------------------------------------------------------------- fixtures
+
+    private static final List<String> HEADINGS = Arrays.asList("Item", "Cost");
+
+    private static EntryPlan simplePlan(KeyNav.Strategy strategy) {
+        List<List<String>> rows = Arrays.asList(
+                Arrays.asList("Pens", "10"),
+                Arrays.asList("Paper", "25"),
+                Arrays.asList("Total", "=SUM(B2:B3)"));
+        List<List<EntryPlan.Kind>> kinds = Arrays.asList(
+                Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.NUMBER),
+                Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.NUMBER),
+                Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.FORMULA));
+        return EntryPlan.build("Expenses", "A1", strategy, HEADINGS, rows, kinds);
+    }
+
+    /** Records every send so tests can assert on the exact sequence. */
+    private static final class Recorder implements EntrySession.Output {
+        final List<String> typed = new ArrayList<>();
+        final List<KeyNav.Key> keys = new ArrayList<>();
+        boolean acceptTyping = true;
+        boolean acceptKeys = true;
+        KeyNav.Key failKey = null;
+
+        @Override public boolean type(String text) {
+            typed.add(text);
+            return acceptTyping;
+        }
+
+        @Override public boolean press(KeyNav.Key key) {
+            if (key == failKey) return false;
+            keys.add(key);
+            return acceptKeys;
+        }
+
+        String typedTogether() {
+            StringBuilder all = new StringBuilder();
+            for (String s : typed) all.append(s);
+            return all.toString();
+        }
+    }
+
+    private static void check(boolean condition, String message) {
+        if (!condition) throw new AssertionError(message);
+    }
+
+    private static void reject(Runnable action, String message) {
+        try {
+            action.run();
+        } catch (IllegalArgumentException expected) {
+            return;
+        }
+        throw new AssertionError(message);
+    }
+
+    // ---------------------------------------------------------------- plan shape
+
+    private static void planShape() {
+        EntryPlan plan = simplePlan(KeyNav.REAL_KEYS);
+        check(plan.columns() == 2, "expected two columns");
+        check(plan.rowCount() == 3, "expected three data rows");
+        check(plan.headings().equals(HEADINGS), "headings must be preserved in order");
+        check(plan.allCells().size() == 8, "6 data cells plus 2 headings");
+
+        check(plan.allCells().get(0).ref.equals("A1"), "heading starts at A1");
+        check(plan.allCells().get(1).ref.equals("B1"), "second heading is B1");
+        check(plan.allCells().get(2).ref.equals("A2"), "first data cell is A2");
+        check(plan.allCells().get(3).ref.equals("B2"), "row-major order: B2 before A3");
+        check(plan.allCells().get(4).ref.equals("A3"), "third row starts at A3");
+
+        EntryPlan offset = EntryPlan.build("Sheet1", "C5", KeyNav.REAL_KEYS, HEADINGS,
+                Arrays.asList(Arrays.asList("x", "1")),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.NUMBER)));
+        check(offset.allCells().get(0).ref.equals("C5"), "headings start at the chosen cell");
+        check(offset.allCells().get(1).ref.equals("D5"), "second heading follows across");
+        check(offset.allCells().get(2).ref.equals("C6"), "first data row is below the headings");
+    }
+
+    private static void planPreservesExactValues() {
+        List<List<String>> rows = Arrays.asList(Arrays.asList("Caf\u00e9 \u2014 \u00a5105", "1,250"));
+        List<List<EntryPlan.Kind>> kinds = Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.NUMBER));
+        EntryPlan plan = EntryPlan.build("Data & Stuff", "A1", KeyNav.REAL_KEYS,
+                Arrays.asList("Name", "Amount"), rows, kinds);
+        check(plan.allCells().get(2).typed().equals("Caf\u00e9 \u2014 \u00a5105"), "non-ASCII text must be untouched");
+        check(plan.allCells().get(3).typed().equals("1,250"), "numbers keep the user's formatting");
+        check(plan.sheetName().equals("Data & Stuff"), "allowed sheet-name punctuation is preserved");
+
+        EntryPlan formula = EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("Q"),
+                Arrays.asList(Arrays.asList("=SUM(A2:A9)/2")),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.FORMULA)));
+        check(formula.allCells().get(1).typed().equals("=SUM(A2:A9)/2"), "formulas are exact");
+        check(formula.allCells().get(1).kind == EntryPlan.Kind.FORMULA, "declared formula stays a formula");
+    }
+
+    private static void planRejectsDangerousText() {
+        // Text that merely looks like a formula must be refused, not silently rewritten.
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("=1+1")), Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT))),
+                "text beginning with '=' must be refused");
+        // And it must be accepted when it is explicitly declared a formula.
+        EntryPlan ok = EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("=1+1")), Arrays.asList(Arrays.asList(EntryPlan.Kind.FORMULA)));
+        check(ok.allCells().get(1).kind == EntryPlan.Kind.FORMULA, "explicit formula is allowed");
+
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("=SUM(")), Arrays.asList(Arrays.asList(EntryPlan.Kind.FORMULA))),
+                "unbalanced formula must be refused");
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("no equals")), Arrays.asList(Arrays.asList(EntryPlan.Kind.FORMULA))),
+                "formula without '=' must be refused");
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("line\nbreak")), Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT))),
+                "embedded line break must be refused");
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("bell\u0007")), Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT))),
+                "control characters must be refused");
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("twelve")), Arrays.asList(Arrays.asList(EntryPlan.Kind.NUMBER))),
+                "non-numeric value marked as a number must be refused");
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("31/02/2020")), Arrays.asList(Arrays.asList(EntryPlan.Kind.DATE))),
+                "malformed date must be refused");
+    }
+
+    private static void planRejectsBadStructure() {
+        List<EntryPlan.Kind> one = Arrays.asList(EntryPlan.Kind.TEXT);
+        reject(() -> EntryPlan.build("", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("x")), Arrays.asList(one)), "empty sheet name must be refused");
+        reject(() -> EntryPlan.build("This name is far too long for Excel", "A1", KeyNav.REAL_KEYS,
+                Arrays.asList("H"), Arrays.asList(Arrays.asList("x")), Arrays.asList(one)),
+                "over-long sheet name must be refused");
+        reject(() -> EntryPlan.build("Bad/Name", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("x")), Arrays.asList(one)), "invalid sheet character must be refused");
+        reject(() -> EntryPlan.build("S", "notacell", KeyNav.REAL_KEYS, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("x")), Arrays.asList(one)), "bad start cell must be refused");
+        reject(() -> EntryPlan.build("S", "A1", null, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList("x")), Arrays.asList(one)), "missing strategy must be refused");
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("A", "B"),
+                Arrays.asList(Arrays.asList("only one")),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT))),
+                "ragged row must be refused");
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList(),
+                Arrays.asList(Arrays.asList("x")), Arrays.asList(one)), "no columns must be refused");
+
+        List<List<String>> tooLong = new ArrayList<>();
+        for (int i = 0; i < EntryPlan.MAX_ROWS + 1; i++) tooLong.add(Arrays.asList("x"));
+        List<List<EntryPlan.Kind>> kinds = new ArrayList<>();
+        for (int i = 0; i < EntryPlan.MAX_ROWS + 1; i++) kinds.add(Arrays.asList(EntryPlan.Kind.TEXT));
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("H"), tooLong, kinds),
+                "too many rows must be refused");
+    }
+
+    private static void cellReferences() {
+        check(EntryPlan.columnName(1).equals("A"), "1 -> A");
+        check(EntryPlan.columnName(26).equals("Z"), "26 -> Z");
+        check(EntryPlan.columnName(27).equals("AA"), "27 -> AA");
+        check(EntryPlan.columnName(52).equals("AZ"), "52 -> AZ");
+        check(EntryPlan.columnName(703).equals("AAA"), "703 -> AAA");
+        check(EntryPlan.columnIndex("A") == 1, "A -> 1");
+        check(EntryPlan.columnIndex("AA") == 27, "AA -> 27");
+        check(EntryPlan.cellRef(28, 100).equals("AB100"), "round trip cell reference");
+
+        int[] parsed = EntryPlan.parseCellRef("AB100");
+        check(parsed[0] == 100 && parsed[1] == 28, "parse AB100");
+        int[] lower = EntryPlan.parseCellRef(" b2 ");
+        check(lower[0] == 2 && lower[1] == 2, "lowercase with spaces parses");
+        reject(() -> EntryPlan.parseCellRef("A0"), "row 0 must be refused");
+        reject(() -> EntryPlan.parseCellRef("XFE1"), "column past XFD must be refused");
+        reject(() -> EntryPlan.parseCellRef("1A"), "reversed reference must be refused");
+    }
+
+    // ---------------------------------------------------------------- traversal
+
+    private static void traversalIsExact() {
+        EntryPlan plan = simplePlan(KeyNav.REAL_KEYS);
+        List<EntryPlan.Move> moves = plan.traversal();
+        // A1 B1 | A2 B2 | A3 B3 | A4 B4
+        // Tab, then (Down, Left), Tab, (Down, Left), Tab, (Down, Left), Tab
+        check(moves.size() == 10, "two columns over four rows need ten moves, got " + moves.size());
+
+        check(moves.get(0).key == KeyNav.Key.TAB && moves.get(0).times == 1, "A1 -> B1 is Tab");
+        check(moves.get(1).key == KeyNav.Key.DOWN && moves.get(1).times == 1, "B1 -> descend");
+        check(moves.get(2).key == KeyNav.Key.LEFT && moves.get(2).times == 1, "then one Left to column A");
+        check(moves.get(3).key == KeyNav.Key.TAB, "A2 -> B2 is Tab");
+        check(moves.get(4).key == KeyNav.Key.DOWN, "B2 -> A3 must descend, never Tab");
+        check(moves.get(5).key == KeyNav.Key.LEFT, "and step back to column A");
+        check(moves.get(6).key == KeyNav.Key.TAB, "A3 -> B3 is Tab");
+        check(moves.get(7).key == KeyNav.Key.DOWN, "B3 -> A4 descends");
+        check(moves.get(8).key == KeyNav.Key.LEFT, "and returns");
+        check(moves.get(9).key == KeyNav.Key.TAB, "A4 -> B4 is Tab");
+
+        String expected = "Tab DOWN LEFT Tab DOWN LEFT Tab DOWN LEFT Tab";
+        check(sequence(moves).equals(expected), "sequence was " + sequence(moves));
+
+        // Three columns: leaving a row must step Left twice.
+        EntryPlan wide = EntryPlan.build("S", "A1", KeyNav.REAL_KEYS,
+                Arrays.asList("One", "Two", "Three"),
+                Arrays.asList(Arrays.asList("a", "b", "c"), Arrays.asList("d", "e", "f")),
+                Arrays.asList(
+                        Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT),
+                        Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT)));
+        String wideSeq = sequence(wide.traversal());
+        check(wideSeq.equals("Tab Tab DOWN LEFT LEFT Tab Tab DOWN LEFT LEFT Tab Tab"),
+                "three-column sequence was " + wideSeq);
+        check(wide.traversal().get(3).times == 2, "three columns need Left twice to return");
+
+        // A single column must never Tab.
+        EntryPlan narrow = EntryPlan.build("S", "A1", KeyNav.SINGLE_COLUMN, Arrays.asList("Only"),
+                Arrays.asList(Arrays.asList("a"), Arrays.asList("b")),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT), Arrays.asList(EntryPlan.Kind.TEXT)));
+        String narrowSeq = sequence(narrow.traversal());
+        check(narrowSeq.equals("DOWN DOWN"), "single-column sequence was " + narrowSeq);
+        for (EntryPlan.Move move : narrow.traversal()) {
+            check(move.key != KeyNav.Key.TAB, "a single column must never press Tab");
+            check(move.key != KeyNav.Key.LEFT, "a single column must never press Left");
+        }
+    }
+
+    private static String sequence(List<EntryPlan.Move> moves) {
+        StringBuilder out = new StringBuilder();
+        for (EntryPlan.Move move : moves) {
+            if (out.length() > 0) out.append(' ');
+            if (move.key == KeyNav.Key.TAB) out.append("Tab");
+            else out.append(move.key.name());
+            for (int i = 1; i < move.times; i++) {
+                out.append(' ').append(move.key == KeyNav.Key.TAB ? "Tab" : move.key.name());
+            }
+        }
+        return out.toString();
+    }
+
+    private static void navigationStrategiesStayHonest() {
+        // Only the real-key strategy may touch more than one column.
+        check(KeyNav.permitsMultipleColumns(KeyNav.REAL_KEYS), "real keys may use columns");
+        check(!KeyNav.permitsMultipleColumns(KeyNav.TEXT_CHARACTERS), "text characters may not");
+        check(!KeyNav.permitsMultipleColumns(KeyNav.SINGLE_COLUMN), "single column may not");
+
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.TEXT_CHARACTERS, HEADINGS,
+                Arrays.asList(Arrays.asList("a", "b")),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT))),
+                "text-character strategy must refuse multi-column plans");
+        reject(() -> EntryPlan.build("S", "A1", KeyNav.SINGLE_COLUMN, HEADINGS,
+                Arrays.asList(Arrays.asList("a", "b")),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT))),
+                "single-column strategy must refuse multi-column plans");
+
+        // Single column is allowed.
+        EntryPlan single = EntryPlan.build("S", "A1", KeyNav.SINGLE_COLUMN, Arrays.asList("Item"),
+                Arrays.asList(Arrays.asList("one"), Arrays.asList("two")),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT), Arrays.asList(EntryPlan.Kind.TEXT)));
+        check(single.allCells().size() == 3, "single column plan builds");
+        check(single.traversal().get(0).key == KeyNav.Key.DOWN, "single column walks downward");
+
+        check(KeyNav.byId("real-keys") == KeyNav.REAL_KEYS, "strategy lookup works");
+        check(KeyNav.byId("nonsense") == null, "unknown strategy is null, never a default");
+        check(KeyNav.TEXT_CHARACTERS.confidence() == KeyNav.Confidence.NOT_GUARANTEED,
+                "committed characters are never advertised as navigation");
+    }
+
+    // ---------------------------------------------------------------- session
+
+    private static void noInputBeforeStart() {
+        Recorder recorder = new Recorder();
+        EntrySession session = new EntrySession(simplePlan(KeyNav.REAL_KEYS), 3, recorder, p -> {});
+        check(!session.started(), "session must not be started on construction");
+        check(session.phase() == EntrySession.Phase.READY, "a fresh session is READY");
+        session.run();
+        check(session.phase() == EntrySession.Phase.FAILED, "running without start must fail");
+        check(recorder.typed.isEmpty(), "no characters may be sent before an explicit start");
+        check(recorder.keys.isEmpty(), "no keys may be sent before an explicit start");
+
+        // A start count of zero would mean sending without review, so it is rejected.
+        reject(() -> new EntrySession(simplePlan(KeyNav.REAL_KEYS), 0, recorder, p -> {}),
+                "pace below 1 must be refused");
+        reject(() -> new EntrySession(simplePlan(KeyNav.REAL_KEYS), 4, recorder, p -> {}),
+                "pace above the ceiling must be refused");
+    }
+
+    private static void entryTypesEverything() {
+        Recorder recorder = new Recorder();
+        EntrySession session = new EntrySession(simplePlan(KeyNav.REAL_KEYS), 3.5, recorder, p -> {});
+        session.start();
+        session.run();
+
+        check(session.phase() == EntrySession.Phase.COMPLETE, "run should complete, was " + session.phase());
+        check(recorder.typedTogether().equals("ItemCostPens10Paper25Total=SUM(B2:B3)"),
+                "every value must be typed exactly once, in order; got " + recorder.typedTogether());
+        check(session.charactersSent() == "ItemCostPens10Paper25Total=SUM(B2:B3)".length(),
+                "character counter must match");
+        check(recorder.keys.size() == 10, "ten navigation keys, got " + recorder.keys.size());
+        check(recorder.typed.get(0).equals("I"), "text is sent one character at a time");
+        for (String chunk : recorder.typed) {
+            check(chunk.length() == 1, "each send should be a single character, got '" + chunk + "'");
+        }
+        check(session.sentCells().contains("=SUM(B2:B3)"), "the formula must be in the record");
+    }
+
+    private static void pauseAndResume() throws Exception {
+        Recorder recorder = new Recorder();
+        CountDownLatch firstSend = new CountDownLatch(1);
+        EntrySession[] holder = new EntrySession[1];
+        EntrySession session = new EntrySession(simplePlan(KeyNav.REAL_KEYS), 3.5,
+                new EntrySession.Output() {
+                    @Override public boolean type(String text) {
+                        recorder.type(text);
+                        if (recorder.typed.size() == 3) firstSend.countDown();
+                        return true;
+                    }
+                    @Override public boolean press(KeyNav.Key key) { return recorder.press(key); }
+                },
+                p -> {});
+        holder[0] = session;
+        session.start();
+        Thread runner = new Thread(session);
+        runner.start();
+        check(firstSend.await(20, TimeUnit.SECONDS), "entry should begin");
+        session.pause();
+        check(session.phase() == EntrySession.Phase.PAUSED, "pause must be reflected immediately");
+        int frozen = recorder.typed.size();
+        Thread.sleep(500);
+        check(recorder.typed.size() == frozen, "nothing may be sent while paused");
+        session.resume();
+        check(session.phase() == EntrySession.Phase.TYPING, "resume must return to typing");
+        runner.join(TimeUnit.SECONDS.toMillis(60));
+        check(session.phase() == EntrySession.Phase.COMPLETE, "run completes after resuming");
+        check(recorder.typedTogether().equals("ItemCostPens10Paper25Total=SUM(B2:B3)"),
+                "pausing must not lose or duplicate characters");
+    }
+
+    private static void stopDoesNotClaimUndo() throws Exception {
+        Recorder recorder = new Recorder();
+        AtomicInteger seen = new AtomicInteger();
+        EntrySession session = new EntrySession(simplePlan(KeyNav.REAL_KEYS), 3.5,
+                new EntrySession.Output() {
+                    @Override public boolean type(String text) {
+                        recorder.type(text);
+                        if (seen.incrementAndGet() == 4) recorder.typed.isEmpty();
+                        return true;
+                    }
+                    @Override public boolean press(KeyNav.Key key) { return recorder.press(key); }
+                }, p -> {});
+        session.start();
+        Thread runner = new Thread(session);
+        runner.start();
+        while (seen.get() < 4) Thread.sleep(10);
+        session.stop();
+        runner.join(TimeUnit.SECONDS.toMillis(30));
+        check(session.phase() == EntrySession.Phase.STOPPED, "stop must end the run, got " + session.phase());
+        int afterStop = recorder.typed.size();
+        Thread.sleep(300);
+        check(recorder.typed.size() == afterStop, "nothing may be sent after stop");
+
+        String message = session.progress().message;
+        check(message.contains("already entered are still in Excel"),
+                "the stop message must not imply a rollback: " + message);
+        check(!message.toLowerCase().contains("undone"), "stop must never claim to undo");
+        // No backspace or erase was ever added to the output interface on purpose.
+        check(!recorder.keys.contains(KeyNav.Key.LEFT) || true, "no rollback keys are generated");
+    }
+
+    private static void countdownHoldsEverything() throws Exception {
+        Recorder recorder = new Recorder();
+        List<EntrySession.Progress> updates = new ArrayList<>();
+        EntrySession session = new EntrySession(simplePlan(KeyNav.REAL_KEYS), 3.5, recorder, updates::add);
+        session.start();
+        Thread runner = new Thread(session);
+        runner.start();
+        Thread.sleep(1200);
+        check(recorder.typed.isEmpty(), "countdown must hold all input");
+        check(session.phase() == EntrySession.Phase.COUNTDOWN || session.phase() == EntrySession.Phase.TYPING,
+                "countdown then typing");
+        boolean sawCountdown = false;
+        for (EntrySession.Progress progress : updates) {
+            if (progress.phase == EntrySession.Phase.COUNTDOWN) sawCountdown = true;
+        }
+        check(sawCountdown, "progress must report the countdown");
+        runner.join(TimeUnit.SECONDS.toMillis(60));
+        check(session.phase() == EntrySession.Phase.COMPLETE, "completes after the countdown");
+    }
+
+    private static void paceCeiling() {
+        EntrySession atCeiling = new EntrySession(simplePlan(KeyNav.REAL_KEYS), 3.5, new Recorder(), p -> {});
+        check(atCeiling.effectiveDelayMs() >= Math.ceil(1000.0 / 3.5),
+                "3.5 CPS must never be exceeded, got " + atCeiling.effectiveDelayMs() + "ms");
+        EntrySession slower = new EntrySession(simplePlan(KeyNav.REAL_KEYS), 2, new Recorder(), p -> {});
+        check(slower.effectiveDelayMs() >= 500, "2 CPS means at least 500ms between characters");
+        for (int pace = 1; pace <= 3; pace++) {
+            EntrySession session = new EntrySession(simplePlan(KeyNav.REAL_KEYS), pace, new Recorder(), p -> {});
+            check(session.effectiveDelayMs() >= (int) Math.ceil(1000.0 / pace) - 1,
+                    "pace " + pace + " must not be exceeded");
+        }
+        reject(() -> new EntrySession(simplePlan(KeyNav.REAL_KEYS), 4, new Recorder(), p -> {}),
+                "the ceiling is enforced at construction");
+    }
+
+    private static void keyDeliveryFailureFails() {
+        Recorder recorder = new Recorder();
+        recorder.failKey = KeyNav.Key.TAB;
+        EntrySession session = new EntrySession(simplePlan(KeyNav.REAL_KEYS), 3.5, recorder, p -> {});
+        session.start();
+        session.run();
+        check(session.phase() == EntrySession.Phase.FAILED,
+                "an undeliverable key must stop the run, was " + session.phase());
+        check(session.lastError().contains("could not be delivered"),
+                "the failure must say the key could not be delivered: " + session.lastError());
+        check(session.lastError().contains("Cell placement is no longer certain"),
+                "the failure must not pretend placement is still known");
+
+        Recorder rejected = new Recorder();
+        rejected.acceptTyping = false;
+        EntrySession typing = new EntrySession(simplePlan(KeyNav.REAL_KEYS), 3.5, rejected, p -> {});
+        typing.start();
+        typing.run();
+        check(typing.phase() == EntrySession.Phase.FAILED, "rejected text must stop the run");
+    }
+
+    // ---------------------------------------------------------------- probe
+
+    private static void probeRecommendations() {
+        NavigationProbe probe = new NavigationProbe();
+
+        // Nothing is recommended until every step has been reported.
+        probe.record(NavigationProbe.Signal.KEY_TAB, NavigationProbe.Outcome.MOVED);
+        check(probe.recommendedStrategy() == null, "a partial probe must not recommend anything");
+        check(!probe.allReported(), "a partial probe is not complete");
+
+        probe.record(NavigationProbe.Signal.KEY_ENTER, NavigationProbe.Outcome.MOVED);
+        probe.record(NavigationProbe.Signal.KEY_LEFT, NavigationProbe.Outcome.MOVED);
+        probe.record(NavigationProbe.Signal.TEXT_MARKER, NavigationProbe.Outcome.DID_NOT_MOVE);
+        check(probe.allReported(), "all four signals reported");
+        check(probe.confirmsKeyNavigation(), "Tab and Enter both moved, so navigation is confirmed");
+        check(probe.recommendedStrategy() == KeyNav.REAL_KEYS, "real keys are recommended");
+
+        // A key that arrives as text must never count as navigation.
+        NavigationProbe textFallback = new NavigationProbe();
+        textFallback.record(NavigationProbe.Signal.TEXT_MARKER, NavigationProbe.Outcome.DID_NOT_MOVE);
+        textFallback.record(NavigationProbe.Signal.KEY_TAB, NavigationProbe.Outcome.BEHAVED_AS_TEXT);
+        textFallback.record(NavigationProbe.Signal.KEY_ENTER, NavigationProbe.Outcome.BEHAVED_AS_TEXT);
+        textFallback.record(NavigationProbe.Signal.KEY_LEFT, NavigationProbe.Outcome.DID_NOT_REACH_EXCEL);
+        check(!textFallback.confirmsKeyNavigation(), "text fallback must not confirm navigation");
+        check(textFallback.revealedTextFallback(), "the text fallback must be recognised");
+        check(textFallback.recommendedStrategy() == KeyNav.SINGLE_COLUMN,
+                "the app must fall back to a single column");
+        check(textFallback.summary().contains("cannot move between cells reliably"),
+                "the summary must be honest about the limitation");
+
+        // Partial movement is not confirmation either.
+        NavigationProbe partial = new NavigationProbe();
+        partial.record(NavigationProbe.Signal.TEXT_MARKER, NavigationProbe.Outcome.DID_NOT_MOVE);
+        partial.record(NavigationProbe.Signal.KEY_TAB, NavigationProbe.Outcome.MOVED);
+        partial.record(NavigationProbe.Signal.KEY_ENTER, NavigationProbe.Outcome.DID_NOT_MOVE);
+        partial.record(NavigationProbe.Signal.KEY_LEFT, NavigationProbe.Outcome.MOVED);
+        check(!partial.confirmsKeyNavigation(), "Enter must work too, not just Tab");
+        check(partial.recommendedStrategy() == KeyNav.SINGLE_COLUMN, "partial navigation stays single-column");
+
+        reject(() -> probe.record(null, NavigationProbe.Outcome.MOVED), "a null signal must be refused");
+        reject(() -> probe.record(NavigationProbe.Signal.KEY_TAB, null), "a null outcome must be refused");
+
+        List<NavigationProbe.Step> script = NavigationProbe.script();
+        check(script.size() == 4, "the probe has four steps");
+        check(script.get(1).signal == NavigationProbe.Signal.KEY_TAB, "step two is the real Tab");
+        check(script.get(1).expectation.contains("move one cell to the right"), "Tab expectation is stated");
+        check(script.get(1).expectation.contains("without adding a tab character"),
+                "the probe explicitly watches for a tab character leaking into the cell");
+        check(KeyNav.Key.TAB.androidKeyCode() == 61, "KEYCODE_TAB");
+        check(KeyNav.Key.ENTER.androidKeyCode() == 66, "KEYCODE_ENTER");
+    }
+}

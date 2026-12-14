@@ -1,0 +1,331 @@
+package app.excelpilot;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+
+/**
+ * Runs a reviewed {@link EntryPlan} into the focused window, one cell at a time.
+ *
+ * Ported from Keyloom's TypingSession so the pacing, pause/resume and stop
+ * behaviour are the same ones already proven on the tablet. The differences are
+ * the unit of work (a cell, not a character) and the fact that cell movement is
+ * sent as explicit key events that can fail.
+ *
+ * Two rules are structural, not cosmetic:
+ *  - nothing is sent until {@link #start()} is called by an explicit user action;
+ *  - {@link #stop()} only prevents future input. It never claims to undo anything.
+ */
+final class EntrySession implements Runnable {
+
+    /** Where cell text goes. Returns false when the connection rejected it. */
+    interface Output {
+        boolean type(String text);
+
+        /** Press a navigation key. Returns false when it could not be delivered. */
+        boolean press(KeyNav.Key key);
+    }
+
+    /** Sleeps, so tests can run instantly. */
+    interface Delay {
+        void sleep(int millis) throws InterruptedException;
+    }
+
+    enum Phase { READY, COUNTDOWN, TYPING, PAUSED, STOPPED, COMPLETE, FAILED }
+
+    /** Point-in-time view of a run, for the UI and for tests. */
+    static final class Progress {
+        final Phase phase;
+        final int countdownSeconds;
+        final int cellIndex;
+        final int cellTotal;
+        final String currentRef;
+        final int charactersSent;
+        final int charactersTotal;
+        final String message;
+
+        Progress(Phase phase, int countdownSeconds, int cellIndex, int cellTotal, String currentRef,
+                 int charactersSent, int charactersTotal, String message) {
+            this.phase = phase;
+            this.countdownSeconds = countdownSeconds;
+            this.cellIndex = cellIndex;
+            this.cellTotal = cellTotal;
+            this.currentRef = currentRef;
+            this.charactersSent = charactersSent;
+            this.charactersTotal = charactersTotal;
+            this.message = message;
+        }
+
+        @Override public String toString() {
+            return phase + " cell " + cellIndex + "/" + cellTotal + " " + currentRef;
+        }
+    }
+
+    /** Hard ceiling, matching Keyloom's Lab Mode limit. */
+    static final double MAX_CPS = 3.5;
+    static final int DEFAULT_CPS = 2;
+    static final int MIN_CPS = 1;
+    static final int COUNTDOWN_SECONDS = 3;
+
+    private final EntryPlan plan;
+    private final Output output;
+    private final Consumer<Progress> observer;
+    private final Delay delay;
+    private final double charactersPerSecond;
+
+    private volatile Phase phase = Phase.READY;
+    private volatile int countdownSeconds = COUNTDOWN_SECONDS;
+    private volatile int cellIndex;
+    private volatile int charactersSent;
+    private volatile String currentRef = "";
+    private volatile String lastError = "";
+    private volatile boolean started;
+
+    private final List<KeyNav.Key> pressedKeys = new ArrayList<>();
+    private final List<String> sentCells = new ArrayList<>();
+
+    EntrySession(EntryPlan plan, int charactersPerSecond, Output output, Consumer<Progress> observer) {
+        this(plan, (double) charactersPerSecond, output, observer, Thread::sleep);
+    }
+
+    EntrySession(EntryPlan plan, int charactersPerSecond, Output output, Consumer<Progress> observer, Delay delay) {
+        this(plan, (double) charactersPerSecond, output, observer, delay);
+    }
+
+    EntrySession(EntryPlan plan, double charactersPerSecond, Output output, Consumer<Progress> observer) {
+        this(plan, charactersPerSecond, output, observer, Thread::sleep);
+    }
+
+    EntrySession(EntryPlan plan, double charactersPerSecond, Output output, Consumer<Progress> observer, Delay delay) {
+        if (plan == null) throw new IllegalArgumentException("No plan to run.");
+        if (output == null) throw new IllegalArgumentException("No output connection.");
+        if (observer == null) throw new IllegalArgumentException("No progress listener.");
+        if (!(charactersPerSecond >= MIN_CPS) || charactersPerSecond > MAX_CPS) {
+            throw new IllegalArgumentException("Pace must be between " + MIN_CPS + " and " + MAX_CPS
+                    + " characters per second.");
+        }
+        this.plan = plan;
+        this.output = output;
+        this.observer = observer;
+        this.delay = delay;
+        this.charactersPerSecond = charactersPerSecond;
+    }
+
+    double charactersPerSecond() { return charactersPerSecond; }
+
+    /**
+     * Milliseconds between characters for the configured pace. Rounded up, so the
+     * requested pace is never exceeded.
+     */
+    int characterDelayMs() {
+        return (int) Math.ceil(1000.0 / charactersPerSecond - 1e-9);
+    }
+
+    /**
+     * The delay actually used. Never shorter than the hard ceiling allows, whatever
+     * was configured: 3.5 characters per second is the fastest this app will type.
+     */
+    int effectiveDelayMs() {
+        double fastestAllowed = 1000.0 / MAX_CPS;
+        return Math.max((int) Math.ceil(fastestAllowed), characterDelayMs());
+    }
+
+    Phase phase() { return phase; }
+
+    int charactersSent() { return charactersSent; }
+
+    int charactersTotal() { return plan.totalCharacters(); }
+
+    int cellTotal() { return plan.allCells().size(); }
+
+    int cellIndex() { return cellIndex; }
+
+    String lastError() { return lastError; }
+
+    boolean started() { return started; }
+
+    List<KeyNav.Key> pressedKeys() { return new ArrayList<>(pressedKeys); }
+
+    List<String> sentCells() { return new ArrayList<>(sentCells); }
+
+    Progress progress() {
+        return new Progress(phase, countdownSeconds, cellIndex, cellTotal(), currentRef,
+                charactersSent, charactersTotal(), describe());
+    }
+
+    private String describe() {
+        switch (phase) {
+            case READY: return "Ready. Nothing has been sent yet.";
+            case COUNTDOWN: return "Starting in " + countdownSeconds + "\u2026 focus Excel now.";
+            case TYPING: return "Entering " + currentRef + " (" + (cellIndex + 1) + " of " + cellTotal() + ")";
+            case PAUSED: return "Paused at " + currentRef + ". Resume or stop.";
+            case STOPPED: return "Stopped. " + cellIndex + " of " + cellTotal()
+                    + " cells were attempted; values already entered are still in Excel.";
+            case COMPLETE: return "Finished " + cellTotal() + " cells. Verify the result in Excel.";
+            case FAILED: return "Stopped because a key could not be delivered. " + lastError;
+            default: return "";
+        }
+    }
+
+    synchronized void pause() {
+        if (phase == Phase.TYPING || phase == Phase.COUNTDOWN) {
+            phase = Phase.PAUSED;
+            publish();
+        }
+    }
+
+    synchronized void resume() {
+        if (phase == Phase.PAUSED) {
+            phase = Phase.TYPING;
+            publish();
+            notifyAll();
+        }
+    }
+
+    /**
+     * Stop. Only prevents further input; it deliberately does not claim, and does
+     * not attempt, to roll anything back.
+     */
+    synchronized void stop() {
+        if (phase == Phase.COMPLETE || phase == Phase.FAILED || phase == Phase.STOPPED) return;
+        phase = Phase.STOPPED;
+        publish();
+        notifyAll();
+    }
+
+    /** Explicit user start. Throws if called twice. */
+    synchronized void start() {
+        if (started) throw new IllegalStateException("This session has already been started.");
+        started = true;
+        phase = Phase.COUNTDOWN;
+        countdownSeconds = COUNTDOWN_SECONDS;
+        publish();
+    }
+
+    private synchronized boolean awaitTyping() throws InterruptedException {
+        while (phase == Phase.PAUSED) wait();
+        return phase == Phase.TYPING;
+    }
+
+    private void publish() {
+        observer.accept(progress());
+    }
+
+    private boolean sleepPausable(int millis) throws InterruptedException {
+        int remaining = millis;
+        while (remaining > 0) {
+            if (!awaitTyping()) return false;
+            int slice = Math.min(100, remaining);
+            delay.sleep(slice);
+            if (phase == Phase.STOPPED || phase == Phase.FAILED) return false;
+            if (phase == Phase.TYPING) remaining -= slice;
+        }
+        return phase == Phase.TYPING;
+    }
+
+    private void finish(Phase result) {
+        phase = result;
+        publish();
+    }
+
+    @Override public void run() {
+        // A session may only ever run after an explicit start().
+        if (!started) {
+            lastError = "The session was not started.";
+            finish(Phase.FAILED);
+            return;
+        }
+        try {
+            for (; countdownSeconds > 0; countdownSeconds--) {
+                if (phase == Phase.STOPPED) return;
+                publish();
+                Thread.sleep(1000);
+                if (phase == Phase.STOPPED) return;
+            }
+            synchronized (this) {
+                if (phase == Phase.STOPPED) return;
+                if (phase == Phase.COUNTDOWN || phase == Phase.PAUSED) phase = Phase.TYPING;
+            }
+            publish();
+            enterCells();
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            if (phase != Phase.STOPPED) finish(Phase.STOPPED);
+        } catch (RuntimeException connectionProblem) {
+            lastError = connectionProblem.getMessage() == null ? connectionProblem.toString()
+                    : connectionProblem.getMessage();
+            if (phase != Phase.STOPPED) finish(Phase.FAILED);
+        }
+    }
+
+    private void enterCells() throws InterruptedException {
+        List<EntryPlan.Cell> cells = plan.allCells();
+        // One entry per cell gap: cells.size() - 1 gaps, each with its own key presses.
+        List<List<EntryPlan.Move>> gaps = plan.gaps();
+        String previousValue = null;
+
+        for (int i = 0; i < cells.size(); i++) {
+            EntryPlan.Cell cell = cells.get(i);
+            cellIndex = i;
+            currentRef = cell.ref;
+            if (!awaitTyping()) return;
+
+            String value = cell.typed();
+            // Only skip the keystrokes when the same text is already in this cell, the
+            // cursor has not been moved sideways away from it, and the value is not
+            // empty (an empty cell needs no keystrokes either way).
+            boolean identicalRepeat = i > 0 && !value.isEmpty() && value.equals(previousValue)
+                    && lastGapWasVerticalOnly(gaps, i);
+            if (!identicalRepeat) {
+                for (int c = 0; c < value.length(); c++) {
+                    if (!awaitTyping()) return;
+                    if (c > 0 && !sleepPausable(effectiveDelayMs())) return;
+                    say(cell);
+                    if (!output.type(String.valueOf(value.charAt(c)))) {
+                        lastError = "Excel's input connection rejected the character for " + cell.ref + ".";
+                        finish(Phase.FAILED);
+                        return;
+                    }
+                    charactersSent++;
+                }
+            }
+            previousValue = value;
+            sentCells.add(value);
+            publish();
+
+            if (i < cells.size() - 1) {
+                for (EntryPlan.Move move : gaps.get(i)) {
+                    for (int press = 0; press < move.times; press++) {
+                        if (!awaitTyping()) return;
+                        if (!sleepPausable(effectiveDelayMs())) return;
+                        if (!output.press(move.key)) {
+                            lastError = "The " + move.key.label() + " key could not be delivered after "
+                                    + cell.ref + ". Cell placement is no longer certain, so the run was "
+                                    + "stopped. Check Excel and run a short manual test.";
+                            finish(Phase.FAILED);
+                            return;
+                        }
+                        pressedKeys.add(move.key);
+                    }
+                }
+                publish();
+            }
+        }
+        finish(Phase.COMPLETE);
+    }
+
+    private boolean lastGapWasVerticalOnly(List<List<EntryPlan.Move>> gaps, int cellIndex) {
+        int gap = cellIndex - 1;
+        if (gap < 0 || gap >= gaps.size()) return false;
+        List<EntryPlan.Move> moves = gaps.get(gap);
+        if (moves.isEmpty()) return false;
+        for (EntryPlan.Move move : moves) {
+            if (move.key != KeyNav.Key.DOWN && move.key != KeyNav.Key.UP) return false;
+        }
+        return true;
+    }
+
+    private void say(EntryPlan.Cell cell) {
+        currentRef = cell.ref;
+    }
+}

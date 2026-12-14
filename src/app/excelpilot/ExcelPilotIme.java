@@ -1,0 +1,246 @@
+package app.excelpilot;
+
+import android.inputmethodservice.InputMethodService;
+import android.os.Handler;
+import android.os.Looper;
+import android.view.KeyEvent;
+import android.view.View;
+import android.view.inputmethod.InputConnection;
+import android.widget.Button;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+/**
+ * The keyboard panel: the only place that touches an {@link InputConnection}.
+ *
+ * Two jobs, deliberately kept apart:
+ *  1. the navigation probe — send one real key event (or one bit of text) per press,
+ *     so the user can observe Excel;
+ *  2. running a reviewed plan — paced entry with Pause/Resume/Stop.
+ *
+ * The important detail: navigation is always a full KeyEvent down/up pair. A '\t' or
+ * '\n' character is never used as a substitute for the Tab or Enter key.
+ */
+public final class ExcelPilotIme extends InputMethodService {
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private TextView status;
+    private LinearLayout probeRow;
+    private Button start;
+    private Button pause;
+    private Button stop;
+    private EntrySession session;
+    private volatile InputConnection connection;
+
+    @Override public View onCreateInputView() {
+        float density = getResources().getDisplayMetrics().density;
+        int pad = Math.round(10 * density);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(pad, pad, pad, pad);
+        panel.setBackgroundColor(0xFF11161D);
+
+        status = new TextView(this);
+        status.setTextColor(0xFFDCE6F2);
+        status.setTextSize(13);
+        status.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(status);
+        panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        // Probe controls: one press per step, nothing automatic.
+        probeRow = new LinearLayout(this);
+        probeRow.setOrientation(LinearLayout.HORIZONTAL);
+        for (NavigationProbe.Signal signal : NavigationProbe.Signal.values()) {
+            Button probeButton = button(signal.name().replace("KEY_", "").replace("TEXT_", "TXT "));
+            probeButton.setContentDescription(signal.label);
+            probeButton.setOnClickListener(v -> sendProbe(signal));
+            probeRow.addView(probeButton, weight());
+        }
+        panel.addView(probeRow, new LinearLayout.LayoutParams(-1, -2));
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        start = button("Start");
+        pause = button("Pause");
+        stop = button("Stop");
+        row.addView(start, weight());
+        row.addView(pause, weight());
+        row.addView(stop, weight());
+        panel.addView(row, new LinearLayout.LayoutParams(-1, -2));
+
+        start.setOnClickListener(v -> onStart());
+        pause.setOnClickListener(v -> onPauseResume());
+        stop.setOnClickListener(v -> onStop());
+        setControls(false, false, false);
+        status.setText(defaultMessage());
+        return panel;
+    }
+
+    private String defaultMessage() {
+        return "ExcelPilot. Nothing is sent until you press a button.\n\n"
+                + "Probe row: Tab, Enter, arrows and one text control. "
+                + "Press one, look at Excel, then record what happened in the app.";
+    }
+
+    private LinearLayout.LayoutParams weight() {
+        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, -2, 1);
+        params.setMargins(3, 0, 3, 0);
+        return params;
+    }
+
+    private Button button(String label) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setMinHeight(Math.round(44 * getResources().getDisplayMetrics().density));
+        button.setTextSize(11);
+        return button;
+    }
+
+    private void setControls(boolean startEnabled, boolean pauseEnabled, boolean stopEnabled) {
+        start.setEnabled(startEnabled);
+        pause.setEnabled(pauseEnabled);
+        stop.setEnabled(stopEnabled);
+    }
+
+    // ------------------------------------------------------------------ probe
+
+    /**
+     * Sends exactly one probe step and reports what the Android side accepted.
+     * This says nothing about what Excel did; only the user can see that.
+     */
+    private void sendProbe(NavigationProbe.Signal signal) {
+        if (session != null) {
+            status.setText("A plan is running. Stop it before probing.");
+            return;
+        }
+        InputConnection current = getCurrentInputConnection();
+        if (current == null) {
+            status.setText("No focused text field. Focus the Bluetooth Keyboard app's field first.");
+            return;
+        }
+
+        boolean accepted;
+        if (signal.isKeyEvent()) {
+            int code = signal.key.androidKeyCode();
+            boolean down = current.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+            boolean up = current.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+            accepted = down && up;
+        } else {
+            accepted = current.commitText("probe", 1);
+        }
+
+        String sent = signal.isKeyEvent()
+                ? "Sent a real " + signal.label + "."
+                : "Committed the text 'probe'.";
+        status.setText(sent + (accepted
+                ? "\n\nAndroid accepted it. Look at Excel and record what happened in the app.\n\n"
+                : "\n\nAndroid rejected it. Nothing reached Excel.\n\n")
+                + "Note: acceptance here does not prove Excel moved.");
+    }
+
+    // ------------------------------------------------------------------ plan run
+
+    private void onStart() {
+        connection = getCurrentInputConnection();
+        if (connection == null) {
+            status.setText("No focused text field. Focus the Bluetooth Keyboard app's field and try again.");
+            return;
+        }
+        if (!PendingSpec.isReady(this)) {
+            status.setText("No reviewed plan is prepared.\n\n"
+                    + "Open ExcelPilot, review a plan, then press Prepare. "
+                    + "Nothing will be sent from here.");
+            return;
+        }
+        EntryPlan plan = PendingSpec.load(this);
+        if (plan == null) {
+            status.setText("The prepared plan could not be loaded, so nothing was sent.");
+            return;
+        }
+        session = new EntrySession(plan, PendingSpec.pace(this), new Bridge(),
+                progress -> main.post(() -> render(progress)));
+        session.start();
+        setControls(false, true, true);
+        new Thread(session, "ExcelPilot entry").start();
+    }
+
+    private void onPauseResume() {
+        if (session == null) return;
+        if (session.phase() == EntrySession.Phase.PAUSED) {
+            session.resume();
+            pause.setText("Pause");
+        } else {
+            session.pause();
+            pause.setText("Resume");
+        }
+    }
+
+    private void onStop() {
+        if (session == null) return;
+        session.stop();
+        setControls(false, false, false);
+    }
+
+    private void render(EntrySession.Progress progress) {
+        if (status == null) return;
+        StringBuilder text = new StringBuilder(progress.message);
+        text.append('\n').append(progress.charactersSent).append('/').append(progress.charactersTotal)
+                .append(" characters");
+        boolean finished = progress.phase == EntrySession.Phase.COMPLETE
+                || progress.phase == EntrySession.Phase.STOPPED
+                || progress.phase == EntrySession.Phase.FAILED;
+        if (finished) {
+            text.append("\n\nStopping cannot undo values already entered in Excel.");
+            setControls(false, false, false);
+            session = null;
+            pause.setText("Pause");
+            PendingSpec.clear(this);
+        }
+        status.setText(text);
+    }
+
+    /** The Android side of {@link EntrySession.Output}. */
+    private final class Bridge implements EntrySession.Output {
+        @Override public boolean type(String text) {
+            InputConnection current = connection;
+            return current != null && current.commitText(text, 1);
+        }
+
+        @Override public boolean press(KeyNav.Key key) {
+            InputConnection current = connection;
+            if (current == null) return false;
+            int code = key.androidKeyCode();
+            boolean down = current.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, code));
+            boolean up = current.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, code));
+            return down && up;
+        }
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+
+    @Override public void onStartInput(android.view.inputmethod.EditorInfo info, boolean restarting) {
+        super.onStartInput(info, restarting);
+        connection = getCurrentInputConnection();
+    }
+
+    @Override public void onFinishInput() {
+        connection = null;
+        super.onFinishInput();
+    }
+
+    @Override public void onFinishInputView(boolean finishingInput) {
+        if (session != null) session.stop();
+        super.onFinishInputView(finishingInput);
+    }
+
+    @Override public void onDestroy() {
+        if (session != null) session.stop();
+        connection = null;
+        super.onDestroy();
+    }
+}
