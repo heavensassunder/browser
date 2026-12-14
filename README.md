@@ -25,15 +25,10 @@ So the first screen runs four steps:
 | 3 | a **real `Enter` key event** (down + up) | selection moves down, no line break in the text |
 | 4 | a **real `Left`-arrow key event** | selection moves one cell left |
 
-You record what actually happened. The app then decides:
-
-- **Tab *and* Enter both moved the selection** → multi-column entry is unlocked.
-- **A key arrived as cell text, or did not reach Excel** → the app stays **single-column** and
-  says plainly that this route cannot move between cells reliably.
-- **Partial** (only Tab worked) → still single-column. Both keys are required.
-
-Answers are stored locally so you only do this once. "Clear probe answers" locks multi-column
-entry again.
+Record what actually happened. This first plan workflow requires Enter to be reported
+as moving the selection and supports **one column only**. The individual Tab and Enter
+probes do not prove that the complete multi-column entry sequence works. Clear probe answers
+also deletes any prepared plan.
 
 ---
 
@@ -124,7 +119,7 @@ uninstalling first loses your probe answers.
 2. In ExcelPilot, press **Enable ExcelPilot keyboard** and enable it in Android's input settings.
 3. In the Bluetooth app, focus its text field and switch to **ExcelPilot keyboard**.
 4. On the PC, click an empty Excel cell to start from.
-5. In the ExcelPilot keyboard panel, press **Send probe step**, then record what Excel did in the
+5. In the ExcelPilot keyboard panel, press the corresponding probe button, then record what Excel did in the
    app. Repeat for each of the four steps.
 
 A short manual comparison is worth doing too: type `Tab` and `Enter` yourself from inside the
@@ -147,7 +142,7 @@ Covered:
   characters, fake numbers and impossible dates (`31/02/2020`) are refused.
 - **Cell references** — `A/Z/AA/AZ/AAA/XFD` round trips, rejecting `A0`, `1A` and past `XFD`.
 - **Traversal** — the exact key sequence. Two columns over four rows is
-  `Tab, Down, Left, Tab, Down, Left, Tab, Down, Left, Tab`; three columns steps `Left` twice;
+  `Tab, Enter, Left, Tab, Enter, Left, Tab, Enter, Left, Tab`; three columns steps `Left` twice;
   a single column emits no `Tab` and no `Left` at all.
 - **Navigation honesty** — only real key navigation may drive a multi-column plan; committed
   characters never advertise themselves as navigation.
@@ -174,22 +169,24 @@ exists because that question can only be answered on your tablet.
 Built and tested: the core plan/validation/traversal/session logic and its tests, the probe, the
 IME key-sending layer, and the build scripts.
 
-**Not yet built:** the plan-entry screen (choose a template or rows → review exact cells and
-formulas → set the starting cell → Prepare) and persisting the prepared plan for the IME to run.
-`PendingSpec.load()` currently returns `null` on purpose, so the keyboard panel says "no reviewed
-plan is prepared" rather than inventing one. That is the next piece, and it will only allow
-multi-column plans once the probe has confirmed Tab and Enter.
+**Current scope:** the plan screen supports a single column, with an explicit review and
+confirmation before it can be started. Multi-column entry and templates are not yet available;
+individual Tab/Enter probe results do not establish that a complete multi-column sequence works.
 
-No AI service is used anywhere in this app. Nothing leaves the device.
+### Prepare a one-column plan
 
-## Deliberate limits
+1. Record a successful Enter probe. Choose **Go to the plan screen**. Switch to your regular
+   Android keyboard while filling the form.
+2. Enter the worksheet name, start cell, heading, and one value per line. To explicitly mark
+   a formula, prefix it with `FORMULA:` (for example `FORMULA:=SUM(A2:A3)`). Blank lines are
+   not supported. Review every planned cell and confirm to prepare it.
+3. In Excel, select the named worksheet and starting cell. Focus the field in your Bluetooth
+   Keyboard app and switch to ExcelPilot. Press **Start**; the countdown precedes entry.
+   Pause/resume or stop from the keyboard. Stop does not undo anything already sent.
+4. Verify every cell in Excel. The app cannot see the PC, confirm the selected sheet or range,
+   verify delivery, or calculate formulas. Try a short plan in a disposable area first.
 
-- No simulated typos, backspaces or fake corrections. Values are exact; variable pacing would
-  affect timing only, never content.
-- The app is presented as automation. It is not dressed up as a human operator.
-- No logs of spreadsheet contents are written.
-- No `Ctrl+Z`, no clearing cells, no attempt to repair a questionable run.
-
-## License
-
-MIT — see `LICENSE`.
+The reviewed plan is stored in private local app storage to hand it to the keyboard. It is
+removed after completion, failure or stop, or with **Delete prepared plan**. It can remain
+there if the app or device is terminated before cleanup. The default pace is 2 characters per
+second, below the hard maximum of 3.5.

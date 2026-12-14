@@ -407,10 +407,10 @@ final class EntryPlan {
                 moves.add(new Move(KeyNav.Key.TAB, 1, "next cell in the row"));
             } else if (i + 1 == headingCount) {
                 // Leaving the heading row: descend below the first heading's column.
-                moves.add(new Move(KeyNav.Key.DOWN, 1, "move below the heading row"));
+                moves.add(new Move(KeyNav.Key.ENTER, 1, "move below the heading row"));
                 addLeftIfNeeded(moves, headingCount);
             } else {
-                moves.add(new Move(KeyNav.Key.DOWN, 1, "next row, same column"));
+                moves.add(new Move(KeyNav.Key.ENTER, 1, "next row, same column"));
                 addLeftIfNeeded(moves, headingCount);
             }
         }

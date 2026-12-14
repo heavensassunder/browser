@@ -223,7 +223,8 @@ final class EntrySession implements Runnable {
         return phase == Phase.TYPING;
     }
 
-    private void finish(Phase result) {
+    private synchronized void finish(Phase result) {
+        if (phase == Phase.STOPPED) return;
         phase = result;
         publish();
     }
@@ -244,7 +245,9 @@ final class EntrySession implements Runnable {
             }
             synchronized (this) {
                 if (phase == Phase.STOPPED) return;
-                if (phase == Phase.COUNTDOWN || phase == Phase.PAUSED) phase = Phase.TYPING;
+                while (phase == Phase.PAUSED) wait();
+                if (phase == Phase.STOPPED) return;
+                if (phase == Phase.COUNTDOWN) phase = Phase.TYPING;
             }
             publish();
             enterCells();
@@ -262,7 +265,6 @@ final class EntrySession implements Runnable {
         List<EntryPlan.Cell> cells = plan.allCells();
         // One entry per cell gap: cells.size() - 1 gaps, each with its own key presses.
         List<List<EntryPlan.Move>> gaps = plan.gaps();
-        String previousValue = null;
 
         for (int i = 0; i < cells.size(); i++) {
             EntryPlan.Cell cell = cells.get(i);
@@ -271,25 +273,20 @@ final class EntrySession implements Runnable {
             if (!awaitTyping()) return;
 
             String value = cell.typed();
-            // Only skip the keystrokes when the same text is already in this cell, the
-            // cursor has not been moved sideways away from it, and the value is not
-            // empty (an empty cell needs no keystrokes either way).
-            boolean identicalRepeat = i > 0 && !value.isEmpty() && value.equals(previousValue)
-                    && lastGapWasVerticalOnly(gaps, i);
-            if (!identicalRepeat) {
-                for (int c = 0; c < value.length(); c++) {
-                    if (!awaitTyping()) return;
-                    if (c > 0 && !sleepPausable(effectiveDelayMs())) return;
-                    say(cell);
-                    if (!output.type(String.valueOf(value.charAt(c)))) {
-                        lastError = "Excel's input connection rejected the character for " + cell.ref + ".";
-                        finish(Phase.FAILED);
-                        return;
-                    }
-                    charactersSent++;
+            for (int c = 0; c < value.length();) {
+                if (!awaitTyping()) return;
+                if (c > 0 && !sleepPausable(effectiveDelayMs())) return;
+                say(cell);
+                int width = Character.charCount(value.codePointAt(c));
+                if (!sendText(value.substring(c, c + width))) {
+                    if (phase == Phase.STOPPED) return;
+                    lastError = "The input connection rejected a character for " + cell.ref + ".";
+                    finish(Phase.FAILED);
+                    return;
                 }
+                charactersSent += width;
+                c += width;
             }
-            previousValue = value;
             sentCells.add(value);
             publish();
 
@@ -298,7 +295,8 @@ final class EntrySession implements Runnable {
                     for (int press = 0; press < move.times; press++) {
                         if (!awaitTyping()) return;
                         if (!sleepPausable(effectiveDelayMs())) return;
-                        if (!output.press(move.key)) {
+                        if (!sendKey(move.key)) {
+                            if (phase == Phase.STOPPED) return;
                             lastError = "The " + move.key.label() + " key could not be delivered after "
                                     + cell.ref + ". Cell placement is no longer certain, so the run was "
                                     + "stopped. Check Excel and run a short manual test.";
@@ -311,18 +309,26 @@ final class EntrySession implements Runnable {
                 publish();
             }
         }
+        // Commit the final cell as well; typing alone can leave Excel in edit mode.
+        if (!awaitTyping() || !sleepPausable(effectiveDelayMs())) return;
+        if (!sendKey(KeyNav.Key.ENTER)) {
+            if (phase == Phase.STOPPED) return;
+            lastError = "The final Enter key was rejected; check the last cell in Excel.";
+            finish(Phase.FAILED);
+            return;
+        }
+        pressedKeys.add(KeyNav.Key.ENTER);
         finish(Phase.COMPLETE);
     }
 
-    private boolean lastGapWasVerticalOnly(List<List<EntryPlan.Move>> gaps, int cellIndex) {
-        int gap = cellIndex - 1;
-        if (gap < 0 || gap >= gaps.size()) return false;
-        List<EntryPlan.Move> moves = gaps.get(gap);
-        if (moves.isEmpty()) return false;
-        for (EntryPlan.Move move : moves) {
-            if (move.key != KeyNav.Key.DOWN && move.key != KeyNav.Key.UP) return false;
-        }
-        return true;
+    // Serialize each send with Pause/Stop. Once either control returns, no new
+    // event can begin until Resume (or ever, after Stop).
+    private synchronized boolean sendText(String text) throws InterruptedException {
+        return awaitTyping() && output.type(text);
+    }
+
+    private synchronized boolean sendKey(KeyNav.Key key) throws InterruptedException {
+        return awaitTyping() && output.press(key);
     }
 
     private void say(EntryPlan.Cell cell) {

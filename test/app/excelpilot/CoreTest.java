@@ -20,6 +20,8 @@ public final class CoreTest {
         navigationStrategiesStayHonest();
         noInputBeforeStart();
         entryTypesEverything();
+        repeatedValuesAndFinalEnter();
+        probeAnswerCanChange();
         pauseAndResume();
         stopDoesNotClaimUndo();
         countdownHoldsEverything();
@@ -212,17 +214,17 @@ public final class CoreTest {
         check(moves.size() == 10, "two columns over four rows need ten moves, got " + moves.size());
 
         check(moves.get(0).key == KeyNav.Key.TAB && moves.get(0).times == 1, "A1 -> B1 is Tab");
-        check(moves.get(1).key == KeyNav.Key.DOWN && moves.get(1).times == 1, "B1 -> descend");
+        check(moves.get(1).key == KeyNav.Key.ENTER && moves.get(1).times == 1, "B1 -> descend");
         check(moves.get(2).key == KeyNav.Key.LEFT && moves.get(2).times == 1, "then one Left to column A");
         check(moves.get(3).key == KeyNav.Key.TAB, "A2 -> B2 is Tab");
-        check(moves.get(4).key == KeyNav.Key.DOWN, "B2 -> A3 must descend, never Tab");
+        check(moves.get(4).key == KeyNav.Key.ENTER, "B2 -> A3 must descend, never Tab");
         check(moves.get(5).key == KeyNav.Key.LEFT, "and step back to column A");
         check(moves.get(6).key == KeyNav.Key.TAB, "A3 -> B3 is Tab");
-        check(moves.get(7).key == KeyNav.Key.DOWN, "B3 -> A4 descends");
+        check(moves.get(7).key == KeyNav.Key.ENTER, "B3 -> A4 descends");
         check(moves.get(8).key == KeyNav.Key.LEFT, "and returns");
         check(moves.get(9).key == KeyNav.Key.TAB, "A4 -> B4 is Tab");
 
-        String expected = "Tab DOWN LEFT Tab DOWN LEFT Tab DOWN LEFT Tab";
+        String expected = "Tab ENTER LEFT Tab ENTER LEFT Tab ENTER LEFT Tab";
         check(sequence(moves).equals(expected), "sequence was " + sequence(moves));
 
         // Three columns: leaving a row must step Left twice.
@@ -233,7 +235,7 @@ public final class CoreTest {
                         Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT),
                         Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT)));
         String wideSeq = sequence(wide.traversal());
-        check(wideSeq.equals("Tab Tab DOWN LEFT LEFT Tab Tab DOWN LEFT LEFT Tab Tab"),
+        check(wideSeq.equals("Tab Tab ENTER LEFT LEFT Tab Tab ENTER LEFT LEFT Tab Tab"),
                 "three-column sequence was " + wideSeq);
         check(wide.traversal().get(3).times == 2, "three columns need Left twice to return");
 
@@ -242,7 +244,7 @@ public final class CoreTest {
                 Arrays.asList(Arrays.asList("a"), Arrays.asList("b")),
                 Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT), Arrays.asList(EntryPlan.Kind.TEXT)));
         String narrowSeq = sequence(narrow.traversal());
-        check(narrowSeq.equals("DOWN DOWN"), "single-column sequence was " + narrowSeq);
+        check(narrowSeq.equals("ENTER ENTER"), "single-column sequence was " + narrowSeq);
         for (EntryPlan.Move move : narrow.traversal()) {
             check(move.key != KeyNav.Key.TAB, "a single column must never press Tab");
             check(move.key != KeyNav.Key.LEFT, "a single column must never press Left");
@@ -282,7 +284,7 @@ public final class CoreTest {
                 Arrays.asList(Arrays.asList("one"), Arrays.asList("two")),
                 Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT), Arrays.asList(EntryPlan.Kind.TEXT)));
         check(single.allCells().size() == 3, "single column plan builds");
-        check(single.traversal().get(0).key == KeyNav.Key.DOWN, "single column walks downward");
+        check(single.traversal().get(0).key == KeyNav.Key.ENTER, "single column walks downward");
 
         check(KeyNav.byId("real-keys") == KeyNav.REAL_KEYS, "strategy lookup works");
         check(KeyNav.byId("nonsense") == null, "unknown strategy is null, never a default");
@@ -320,12 +322,32 @@ public final class CoreTest {
                 "every value must be typed exactly once, in order; got " + recorder.typedTogether());
         check(session.charactersSent() == "ItemCostPens10Paper25Total=SUM(B2:B3)".length(),
                 "character counter must match");
-        check(recorder.keys.size() == 10, "ten navigation keys, got " + recorder.keys.size());
+        check(recorder.keys.size() == 11, "eleven navigation keys, got " + recorder.keys.size());
         check(recorder.typed.get(0).equals("I"), "text is sent one character at a time");
         for (String chunk : recorder.typed) {
             check(chunk.length() == 1, "each send should be a single character, got '" + chunk + "'");
         }
         check(session.sentCells().contains("=SUM(B2:B3)"), "the formula must be in the record");
+    }
+
+    private static void repeatedValuesAndFinalEnter() {
+        EntryPlan plan = EntryPlan.build("Sheet1", "A1", KeyNav.SINGLE_COLUMN,
+                Arrays.asList("same"), Arrays.asList(Arrays.asList("same"), Arrays.asList("same")),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT), Arrays.asList(EntryPlan.Kind.TEXT)));
+        Recorder recorder = new Recorder();
+        EntrySession session = new EntrySession(plan, 3.5, recorder, p -> {}, millis -> {});
+        session.start(); session.run();
+        check(recorder.typedTogether().equals("samesamesame"), "each repeated cell must be typed");
+        check(recorder.keys.equals(Arrays.asList(KeyNav.Key.ENTER, KeyNav.Key.ENTER, KeyNav.Key.ENTER)),
+                "each cell, including the last, must be committed with Enter");
+    }
+
+    private static void probeAnswerCanChange() {
+        NavigationProbe probe = new NavigationProbe();
+        probe.record(NavigationProbe.Signal.KEY_ENTER, NavigationProbe.Outcome.MOVED);
+        probe.record(NavigationProbe.Signal.KEY_ENTER, NavigationProbe.Outcome.DID_NOT_MOVE);
+        check(probe.outcomeFor(NavigationProbe.Signal.KEY_ENTER) == NavigationProbe.Outcome.DID_NOT_MOVE,
+                "latest probe answer must replace the previous answer");
     }
 
     private static void pauseAndResume() throws Exception {

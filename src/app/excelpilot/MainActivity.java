@@ -10,6 +10,10 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.EditText;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -92,7 +96,7 @@ public final class MainActivity extends Activity {
         prepareButton = new Button(this);
         prepareButton.setText("Go to the plan screen");
         prepareButton.setAllCaps(false);
-        prepareButton.setOnClickListener(v -> explainPlanScreen());
+        prepareButton.setOnClickListener(v -> showPlanScreen());
         root.addView(prepareButton, new LinearLayout.LayoutParams(-1, -2));
 
         Button settings = new Button(this);
@@ -151,6 +155,7 @@ public final class MainActivity extends Activity {
     private void resetProbe() {
         probe = new NavigationProbe();
         getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().clear().apply();
+        PendingSpec.clear(this);
         render();
     }
 
@@ -158,7 +163,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("Clear probe answers?")
                 .setMessage("This forgets whether your setup can move between cells. "
-                        + "Multi-column entry will be locked again until you re-run the probe.")
+                        + "Any prepared plan will also be deleted.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Clear", (dialog, which) -> resetProbe())
                 .show();
@@ -169,8 +174,8 @@ public final class MainActivity extends Activity {
 
         boolean confirmed = probe.confirmsKeyNavigation();
         status.setText(confirmed
-                ? "Real Tab and Enter were confirmed on this setup."
-                : "Multi-column entry is locked until Tab and Enter are confirmed.");
+                ? "Real Tab and Enter were confirmed. The first entry workflow uses one column."
+                : "This first workflow supports one column only. Confirm Enter before preparing.");
 
         for (NavigationProbe.Step step : NavigationProbe.script()) {
             stepList.addView(stepCard(step));
@@ -242,7 +247,7 @@ public final class MainActivity extends Activity {
                 .setMessage("1. In your Bluetooth Keyboard app, focus the text field that reaches your PC.\n\n"
                         + "2. Switch the Android keyboard to ExcelPilot.\n\n"
                         + "3. On the PC, click the Excel cell where you want the test to start.\n\n"
-                        + "4. In the ExcelPilot keyboard panel, press Send probe step.\n\n"
+                        + "4. In the ExcelPilot keyboard panel, press the matching probe button.\n\n"
                         + "Then come back here and record exactly what Excel did. "
                         + "This dialog never sends anything by itself.")
                 .setPositiveButton("Got it", null)
@@ -261,6 +266,7 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("What did Excel do?")
                 .setItems(labels, (dialog, which) -> {
+                    PendingSpec.clear(this);
                     probe.record(signal, outcomes[which]);
                     saveProbe();
                     render();
@@ -268,7 +274,7 @@ public final class MainActivity extends Activity {
                         Toast.makeText(this, "Recorded. Finish the remaining steps.",
                                 Toast.LENGTH_SHORT).show();
                     } else if (probe.confirmsKeyNavigation()) {
-                        Toast.makeText(this, "Tab and Enter confirmed. Multi-column entry unlocked.",
+                        Toast.makeText(this, "Tab and Enter confirmed. Probe recorded; the first entry workflow uses one column.",
                                 Toast.LENGTH_LONG).show();
                     } else {
                         Toast.makeText(this, "Navigation not confirmed. Entry stays single-column.",
@@ -280,15 +286,84 @@ public final class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ plan screen
 
-    private void explainPlanScreen() {
-        new AlertDialog.Builder(this)
-                .setTitle("Plan screen")
-                .setMessage("The plan screen is the next step to build: choose a template or enter rows, "
-                        + "review the exact cells and formulas, set the starting cell, then press Prepare.\n\n"
-                        + "It is deliberately not wired yet. Until the probe confirms Tab and Enter, "
-                        + "multi-column plans cannot be prepared at all.")
-                .setPositiveButton("OK", null)
-                .show();
+    private void showPlanScreen() {
+        if (probe.outcomeFor(NavigationProbe.Signal.KEY_ENTER) != NavigationProbe.Outcome.MOVED) {
+            new AlertDialog.Builder(this).setTitle("Confirm Enter first")
+                    .setMessage("Run the Enter probe and record that Excel moved as expected before preparing a plan.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16); form.setPadding(pad, pad, pad, pad);
+        TextView intro = new TextView(this);
+        intro.setText("First workflow: one column. Choose the worksheet and starting cell yourself in Excel. "
+                + "Use your regular Android keyboard to fill in this form; switch back to ExcelPilot in the Bluetooth Keyboard app. Enter one value per line. For an explicit formula use FORMULA: followed by = and the expression. "
+                + "Blank lines are not supported. This is automation; ExcelPilot cannot see Excel or verify the target range.");
+        form.addView(intro);
+        EditText sheet = field(form, "Worksheet name", "Sheet1", false);
+        EditText startCell = field(form, "Starting cell", "A1", false);
+        EditText heading = field(form, "Column heading", "", false);
+        EditText rows = field(form, "One value per line (FORMULA:=SUM(A1:A2) for a formula)", "", true);
+        Button review = new Button(this); review.setText("Review plan");
+        form.addView(review);
+        Button discard = new Button(this); discard.setText("Delete prepared plan");
+        discard.setOnClickListener(v -> { PendingSpec.clear(this); Toast.makeText(this, "Prepared plan deleted.", Toast.LENGTH_SHORT).show(); });
+        form.addView(discard);
+        Button back = new Button(this); back.setText("Back to probe");
+        back.setOnClickListener(v -> { setContentView(buildUi()); loadProbe(); render(); });
+        form.addView(back);
+        scroll.addView(form); setContentView(scroll);
+        review.setOnClickListener(v -> {
+            try {
+                String title = heading.getText().toString();
+                if (title.trim().isEmpty()) throw new IllegalArgumentException("Enter a non-empty heading.");
+                String raw = rows.getText().toString();
+                List<List<String>> values = new ArrayList<>();
+                List<List<EntryPlan.Kind>> kinds = new ArrayList<>();
+                if (!raw.isEmpty()) for (String line : raw.split("\\n", -1)) {
+                    if (line.trim().isEmpty()) throw new IllegalArgumentException("Blank lines are not supported; remove them.");
+                    boolean formula = line.startsWith("FORMULA:");
+                    values.add(Collections.singletonList(formula ? line.substring(8) : line));
+                    kinds.add(Collections.singletonList(formula ? EntryPlan.Kind.FORMULA : EntryPlan.Kind.TEXT));
+                }
+                EntryPlan plan = EntryPlan.build(sheet.getText().toString(), startCell.getText().toString(),
+                        KeyNav.SINGLE_COLUMN, Collections.singletonList(title), values, kinds);
+                StringBuilder preview = new StringBuilder(plan.navigationSummary());
+                preview.append("\n\nExact planned cells:\n");
+                for (EntryPlan.Cell cell : plan.allCells()) preview.append(cell.ref).append(" [")
+                        .append(cell.kind).append("]: ").append(cell.typed()).append("\n");
+                preview.append("\nA real Enter follows each cell, including the last. "
+                        + "Manually select the worksheet and starting cell; the app cannot verify focus or contents. "
+                        + "Existing values may be overwritten. Stop cannot undo entry. Formulas are not calculated by this app.\n\n"
+                        + "Prepare saves this plan privately on this device until deleted or the run ends. "
+                        + "Nothing is sent until you press Start in the keyboard.");
+                new AlertDialog.Builder(this).setTitle("Review and prepare")
+                        .setMessage(preview.toString()).setNegativeButton("Cancel", null)
+                        .setPositiveButton("Confirm and prepare", (d, w) -> {
+                            if (PendingSpec.save(this, plan)) Toast.makeText(this,
+                                    "Prepared. Focus the Bluetooth Keyboard field and the Excel starting cell, then press Start.", Toast.LENGTH_LONG).show();
+                            else Toast.makeText(this, "Could not save the plan; nothing was prepared.", Toast.LENGTH_LONG).show();
+                        }).show();
+            } catch (IllegalArgumentException invalid) {
+                new AlertDialog.Builder(this).setTitle("Check the plan").setMessage(invalid.getMessage())
+                        .setPositiveButton("OK", null).show();
+            }
+        });
+    }
+
+    private EditText field(LinearLayout parent, String hint, String initial, boolean multiline) {
+        TextView label = new TextView(this);
+        label.setText(hint);
+        parent.addView(label);
+        EditText input = new EditText(this);
+        input.setHint(hint); input.setText(initial);
+        if (multiline) input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        else input.setSingleLine(true);
+        parent.addView(input, new LinearLayout.LayoutParams(-1, -2));
+        return input;
     }
 
     private void openImeSettings() {

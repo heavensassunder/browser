@@ -32,6 +32,7 @@ public final class ExcelPilotIme extends InputMethodService {
     private Button stop;
     private EntrySession session;
     private volatile InputConnection connection;
+    private boolean ownEditor;
 
     @Override public View onCreateInputView() {
         float density = getResources().getDisplayMetrics().density;
@@ -75,8 +76,8 @@ public final class ExcelPilotIme extends InputMethodService {
         start.setOnClickListener(v -> onStart());
         pause.setOnClickListener(v -> onPauseResume());
         stop.setOnClickListener(v -> onStop());
-        setControls(false, false, false);
-        status.setText(defaultMessage());
+        setControls(PendingSpec.isReady(this), false, false);
+        status.setText(defaultMessage() + (PendingSpec.isReady(this) ? "\n\nReviewed plan ready. Select the correct Excel cell, then press Start." : ""));
         return panel;
     }
 
@@ -114,6 +115,7 @@ public final class ExcelPilotIme extends InputMethodService {
      * This says nothing about what Excel did; only the user can see that.
      */
     private void sendProbe(NavigationProbe.Signal signal) {
+        if (ownEditor) { status.setText("Switch to the Bluetooth Keyboard app before sending anything."); return; }
         if (session != null) {
             status.setText("A plan is running. Stop it before probing.");
             return;
@@ -139,13 +141,14 @@ public final class ExcelPilotIme extends InputMethodService {
                 : "Committed the text 'probe'.";
         status.setText(sent + (accepted
                 ? "\n\nAndroid accepted it. Look at Excel and record what happened in the app.\n\n"
-                : "\n\nAndroid rejected it. Nothing reached Excel.\n\n")
+                : "\n\nAndroid reported a rejection. Check Excel; a partial key event may have arrived.\n\n")
                 + "Note: acceptance here does not prove Excel moved.");
     }
 
     // ------------------------------------------------------------------ plan run
 
     private void onStart() {
+        if (ownEditor) { status.setText("Switch to the Bluetooth Keyboard app before starting."); return; }
         connection = getCurrentInputConnection();
         if (connection == null) {
             status.setText("No focused text field. Focus the Bluetooth Keyboard app's field and try again.");
@@ -226,6 +229,16 @@ public final class ExcelPilotIme extends InputMethodService {
     @Override public void onStartInput(android.view.inputmethod.EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
         connection = getCurrentInputConnection();
+        ownEditor = info != null && getPackageName().equals(info.packageName);
+    }
+
+    @Override public void onStartInputView(android.view.inputmethod.EditorInfo info, boolean restarting) {
+        super.onStartInputView(info, restarting);
+        if (session == null && start != null) {
+            boolean ready = PendingSpec.isReady(this);
+            setControls(ready && !ownEditor, false, false);
+            status.setText(defaultMessage() + (ready ? "\n\nReviewed plan ready. Select the correct Excel cell, then press Start." : ""));
+        }
     }
 
     @Override public void onFinishInput() {

@@ -57,6 +57,9 @@ final class NavigationProbe {
 
     void record(Signal signal, Outcome outcome) {
         if (signal == null || outcome == null) throw new IllegalArgumentException("Report what happened for each step.");
+        for (int i = results.size() - 1; i >= 0; i--) {
+            if (results.get(i).signal == signal) results.remove(i);
+        }
         results.add(new Result(signal, outcome));
     }
 
@@ -100,7 +103,7 @@ final class NavigationProbe {
     String summary() {
         if (!allReported()) return "Probe incomplete. Report what Excel did after each step.";
         if (confirmsKeyNavigation()) {
-            return "Real Tab and Enter key events moved the selection. Multi-column entry is enabled.";
+            return "Real Tab and Enter key events were reported to move the selection. The first entry workflow is single-column.";
         }
         if (revealedTextFallback()) {
             return "A navigation key arrived as cell text. This route cannot move between cells reliably; "
