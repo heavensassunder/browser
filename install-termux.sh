@@ -3,14 +3,10 @@
 set -euo pipefail
 
 repo=${REPO:-heavensassunder/browser}
-branch=${BRANCH:-}
 dest="$HOME/excelpilot-git"
 
-if [[ -z ${branch:-} ]]; then
-    echo "Set the branch you want to install from, for example:" >&2
-    echo "  BRANCH=arena/7a83d0c3-browser bash install-termux.sh" >&2
-    exit 1
-fi
+# Default to the ExcelPilot branch so a plain `bash install-termux.sh` works.
+branch=${branch:-arena/7a83d0c3-browser}
 
 echo "Checking Android version…"
 if command -v getprop >/dev/null; then
