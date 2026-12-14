@@ -18,19 +18,51 @@ if [[ -z ${ANDROID_JAR:-} && -n "$sdk_root" && -f "$sdk_root/platforms/android-3
     ANDROID_JAR="$sdk_root/platforms/android-35/android.jar"
 fi
 if [[ -z ${ANDROID_JAR:-} ]]; then
-    ANDROID_JAR=build/platform/android-35.jar
-    revision=1e98db1a199e8f7f85541af26bfc27019501b132
+    # Reuse the copy Keyloom already fetched, if it is there and intact. Same pinned
+    # file, same checksum, so there is no reason to download it twice.
     sha=4566663c3876e022b4fa4ced8c8697c4ab1688267f090114fd92d027b32e619b
-    mkdir -p build/platform
-    if [[ ! -f "$ANDROID_JAR" ]]; then
-        echo 'Fetching the pinned API 35 compilation stubs (26 MiB)…'
-        curl -fsSL --retry 2 --proto '=https' -H 'Accept: application/vnd.github.raw+json' \
-            "https://api.github.com/repos/Sable/android-platforms/contents/android-35/android.jar?ref=$revision" \
-            -o "$ANDROID_JAR.part"
-        echo "$sha  $ANDROID_JAR.part" | sha256sum -c -
-        mv "$ANDROID_JAR.part" "$ANDROID_JAR"
+    for candidate in "$HOME"/keyloom-git/build/platform/android-35.jar \
+                     "$HOME"/arena-git/build/platform/android-35.jar; do
+        if [[ -f "$candidate" ]] && echo "$sha  $candidate" | sha256sum -c - >/dev/null 2>&1; then
+            ANDROID_JAR="$candidate"
+            echo "Reusing the verified android.jar from $candidate"
+            break
+        fi
+    done
+
+    if [[ -z ${ANDROID_JAR:-} ]]; then
+        ANDROID_JAR=build/platform/android-35.jar
+        revision=1e98db1a199e8f7f85541af26bfc27019501b132
+        mkdir -p build/platform
+        if [[ ! -f "$ANDROID_JAR" ]]; then
+            echo 'Fetching the pinned API 35 compilation stubs (26 MiB)…'
+            # Mobile links drop long-lived streams. HTTP/1.1 avoids the HTTP/2 resets
+            # that Termux's curl reports as "stream ... reset by server", and the
+            # retries plus an idle timeout let a slow link finish rather than hang.
+            # Note: this endpoint does not support byte ranges, so the download must
+            # restart rather than resume; -C - would fail with "doesn't support byte
+            # ranges" and never make progress.
+            curl -fL --http1.1 \
+                 --retry 10 --retry-delay 3 --retry-all-errors \
+                 --connect-timeout 30 \
+                 --speed-limit 512 --speed-time 120 \
+                 --proto '=https' \
+                 -H 'Accept: application/vnd.github.raw+json' \
+                 "https://api.github.com/repos/Sable/android-platforms/contents/android-35/android.jar?ref=$revision" \
+                 -o "$ANDROID_JAR.part" || {
+                echo >&2
+                echo "The android.jar download failed." >&2
+                echo "If Keyloom is already built on this device, reuse its copy instead:" >&2
+                echo "  ANDROID_JAR=\$HOME/keyloom-git/build/platform/android-35.jar bash build.sh" >&2
+                echo "Or point at a real SDK platform jar with ANDROID_JAR=/path/to/android.jar" >&2
+                echo "Re-running build.sh will try the download again." >&2
+                exit 1
+            }
+            echo "$sha  $ANDROID_JAR.part" | sha256sum -c -
+            mv "$ANDROID_JAR.part" "$ANDROID_JAR"
+        fi
+        echo "$sha  $ANDROID_JAR" | sha256sum -c -
     fi
-    echo "$sha  $ANDROID_JAR" | sha256sum -c -
 fi
 [[ -f "$ANDROID_JAR" ]] || { echo "Cannot read ANDROID_JAR=$ANDROID_JAR" >&2; exit 1; }
 
