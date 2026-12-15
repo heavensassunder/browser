@@ -77,6 +77,7 @@ final class EntrySession implements Runnable {
     private volatile int countdownSeconds = COUNTDOWN_SECONDS;
     private volatile int cellIndex;
     private volatile int charactersSent;
+    private volatile int cellsAttempted;
     private volatile String currentRef = "";
     private volatile String lastError = "";
     private volatile boolean started;
@@ -159,10 +160,10 @@ final class EntrySession implements Runnable {
             case COUNTDOWN: return "Starting in " + countdownSeconds + "\u2026 focus Excel now.";
             case TYPING: return "Entering " + currentRef + " (" + (cellIndex + 1) + " of " + cellTotal() + ")";
             case PAUSED: return "Paused at " + currentRef + ". Resume or stop.";
-            case STOPPED: return "Stopped. " + cellIndex + " of " + cellTotal()
-                    + " cells were attempted; values already entered are still in Excel.";
-            case COMPLETE: return "Finished " + cellTotal() + " cells. Verify the result in Excel.";
-            case FAILED: return "Stopped because a key could not be delivered. " + lastError;
+            case STOPPED: return "Stopped. " + cellsAttempted + " of " + cellTotal()
+                    + " cells were attempted. Previously sent input is not undone; check Excel.";
+            case COMPLETE: return "Attempted " + cellsAttempted + " of " + cellTotal() + " cells. Verify the result in Excel.";
+            case FAILED: return "Stopped after attempting " + cellsAttempted + " of " + cellTotal() + " cells. " + lastError;
             default: return "";
         }
     }
@@ -324,7 +325,9 @@ final class EntrySession implements Runnable {
     // Serialize each send with Pause/Stop. Once either control returns, no new
     // event can begin until Resume (or ever, after Stop).
     private synchronized boolean sendText(String text) throws InterruptedException {
-        return awaitTyping() && output.type(text);
+        if (!awaitTyping()) return false;
+        cellsAttempted = Math.max(cellsAttempted, cellIndex + 1);
+        return output.type(text);
     }
 
     private synchronized boolean sendKey(KeyNav.Key key) throws InterruptedException {

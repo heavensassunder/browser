@@ -13,7 +13,8 @@ mkdir -p "$classes"
 core="src/app/excelpilot/KeyNav.java
       src/app/excelpilot/EntryPlan.java
       src/app/excelpilot/EntrySession.java
-      src/app/excelpilot/NavigationProbe.java"
+      src/app/excelpilot/NavigationProbe.java
+      src/app/excelpilot/PlanInput.java"
 
 echo 'Compiling the pure-Java core…'
 javac -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:-options \

@@ -90,6 +90,9 @@ final class KeyNav {
 
         Confidence confidence();
 
+        /** A real key between cells in the same row, or null if unsupported. */
+        default Step betweenColumns() { return null; }
+
         /**
          * Navigation steps to move from the last cell of one row to the first cell
          * of the next row, given the row width. Returns an empty list when the
@@ -109,13 +112,18 @@ final class KeyNav {
         @Override public String id() { return "real-keys"; }
 
         @Override public String description() {
-            return "Sends real Tab and Enter key events. Excel is expected to move the selection.";
+            return "Sends Tab across, then Enter and Left at row breaks. The full sequence must be verified.";
         }
 
         @Override public Confidence confidence() { return Confidence.EXPECTED_TO_NAVIGATE; }
 
+        @Override public Step betweenColumns() { return new Step(Key.TAB, 1); }
+
         @Override public java.util.List<Step> rowBreak(int columns) {
-            return java.util.Arrays.asList(new Step(Key.ENTER, 1));
+            java.util.List<Step> steps = new java.util.ArrayList<>();
+            steps.add(new Step(Key.ENTER, 1));
+            if (columns > 1) steps.add(new Step(Key.LEFT, columns - 1));
+            return steps;
         }
 
         @Override public java.util.List<Step> returnToStart(int columns, int rows) {

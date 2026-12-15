@@ -8,27 +8,19 @@ the Excel window **you** focus, and it is honest about what it cannot know.
 
 ---
 
-## Start here: the navigation probe
+## Workspace and navigation safety
 
-**Nothing else in this app is trustworthy until you run the probe once on your real setup.**
+The app opens directly to the planning workspace. Enter a worksheet and start cell, headings,
+rows, and a typing pace. Review the exact cells and key sequence before confirming; Start is a
+separate action in the keyboard. The app cannot inspect Excel, so select the correct worksheet
+and starting cell yourself, and test in a disposable range first.
 
-Excel needs `Tab` and `Enter` to *move between cells*. Keyloom only ever proved that committed
-*text* reaches the PC. A `'\t'` character is not the `Tab` key, and this app will never treat them
-as interchangeable.
-
-So the first screen runs four steps:
-
-| Step | What the app sends | What Excel should do |
-| :--- | :--- | :--- |
-| 1 | the text `probe` | the cell shows `probe`; selection stays put |
-| 2 | a **real `Tab` key event** (down + up) | selection moves one cell right, no tab character in the text |
-| 3 | a **real `Enter` key event** (down + up) | selection moves down, no line break in the text |
-| 4 | a **real `Left`-arrow key event** | selection moves one cell left |
-
-Record what actually happened. This first plan workflow requires Enter to be reported
-as moving the selection and supports **one column only**. The individual Tab and Enter
-probes do not prove that the complete multi-column entry sequence works. Clear probe answers
-also deletes any prepared plan.
+Individual key diagnostics remain under **Navigation & keyboard settings**. A successful Enter
+probe is required for a plan. Multi-column plans additionally require the explicit two-column
+row-transition test in settings. This is a manual test with real text, Tab, Enter and Left; merely
+knowing that individual keys work does not prove their combined behaviour. Re-test after changing
+the keyboard app, connection, Excel settings or device. Do not confirm unless the test lands on
+the specified cell and both test values are present.
 
 ---
 
@@ -82,7 +74,9 @@ src/app/excelpilot/
   NavigationProbe.java       the four-step probe and what it implies
   ExcelPilotIme.java         Android side: commitText + real KeyEvent sending
   PendingSpec.java           reviewed-plan hand-off between activity and IME
-  MainActivity.java          launcher + probe screen
+  MainActivity.java          planning workspace and navigation settings
+  PlanInput.java             validated delimited plan input
+  SessionLog.java            local metadata-only run history
 test/app/excelpilot/
   CoreTest.java              the tests described below
 ```
@@ -164,29 +158,25 @@ exists because that question can only be answered on your tablet.
 
 ---
 
-## Status
+## Using the workspace
 
-Built and tested: the core plan/validation/traversal/session logic and its tests, the probe, the
-IME key-sending layer, and the build scripts.
+1. Set the worksheet name, start cell, headings and data. Separate columns with `|`, with
+   one data row per line. Enter `\|` for a literal pipe and `\\` for a backslash.
+   Blank cells and blank lines are not supported. Values are not silently trimmed.
+2. Prefix an explicitly intended formula with `FORMULA:`, for example `FORMULA:=SUM(A2:A3)`.
+   A text value starting with `=` is rejected rather than silently turned into a formula.
+   Use `TEXT:` to enter text beginning with the literal `FORMULA:` prefix.
+3. Starter templates insert example headings and rows; replace them with your own data and
+   review all values and formulas. Multi-column plans require the row-transition test above.
+4. Choose 1 to 3.5 characters per second. Review the exact planned cells and key actions,
+   then confirm. This privately stores the plan; it sends nothing yet.
+5. Select the named sheet and starting cell in Excel. Focus the Bluetooth Keyboard app's
+   field, switch to ExcelPilot, and press **Start**. There is a countdown. Pause, resume or
+   stop from the keyboard; stopping cannot undo already-entered data.
+6. Verify the result in Excel. Android accepting events does not prove Excel received them,
+   and ExcelPilot does not calculate or verify formulas.
 
-**Current scope:** the plan screen supports a single column, with an explicit review and
-confirmation before it can be started. Multi-column entry and templates are not yet available;
-individual Tab/Enter probe results do not establish that a complete multi-column sequence works.
-
-### Prepare a one-column plan
-
-1. Record a successful Enter probe. Choose **Go to the plan screen**. Switch to your regular
-   Android keyboard while filling the form.
-2. Enter the worksheet name, start cell, heading, and one value per line. To explicitly mark
-   a formula, prefix it with `FORMULA:` (for example `FORMULA:=SUM(A2:A3)`). Blank lines are
-   not supported. Review every planned cell and confirm to prepare it.
-3. In Excel, select the named worksheet and starting cell. Focus the field in your Bluetooth
-   Keyboard app and switch to ExcelPilot. Press **Start**; the countdown precedes entry.
-   Pause/resume or stop from the keyboard. Stop does not undo anything already sent.
-4. Verify every cell in Excel. The app cannot see the PC, confirm the selected sheet or range,
-   verify delivery, or calculate formulas. Try a short plan in a disposable area first.
-
-The reviewed plan is stored in private local app storage to hand it to the keyboard. It is
-removed after completion, failure or stop, or with **Delete prepared plan**. It can remain
-there if the app or device is terminated before cleanup. The default pace is 2 characters per
-second, below the hard maximum of 3.5.
+The prepared plan is removed on completion, failure, or stop, or via **Delete prepared plan**.
+It can remain after abrupt termination until explicitly deleted. **Run history** stores only
+local timestamps, outcome and character counts, not spreadsheet data; it can be deleted.
+Templates work offline. There is no AI integration or account in this version.

@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class CoreTest {
 
     public static void main(String[] args) throws Exception {
+        planInputEditor();
         planShape();
         planPreservesExactValues();
         planRejectsDangerousText();
@@ -31,6 +32,18 @@ public final class CoreTest {
         System.out.println("Passed: plan shape, exact values, injection guards, cell refs, traversal, "
                 + "navigation honesty, pre-start silence, entry, pause/resume, stop, countdown, pace ceiling, "
                 + "key failure, probe recommendations");
+    }
+
+    private static void planInputEditor() {
+        reject(() -> PlanInput.build("Sheet1", "A1", "A|B", "x|y", false), "unverified multi-column must be locked");
+        EntryPlan plan = PlanInput.build("Sheet1", "B3", "Item|Value", "a\\|b|FORMULA:=1+2\nTEXT:FORMULA:literal|9", true);
+        check(plan.columns() == 2 && plan.rowCount() == 2, "grid dimensions");
+        check(plan.rows().get(0).get(0).value.equals("a|b"), "escaped pipe preserved");
+        check(plan.rows().get(0).get(1).kind == EntryPlan.Kind.FORMULA, "explicit formula");
+        check(plan.rows().get(1).get(0).value.equals("FORMULA:literal"), "text prefix escape");
+        reject(() -> PlanInput.build("Sheet1", "A1", "A|B", "x|", true), "empty cell must be refused");
+        reject(() -> PlanInput.build("Sheet1", "A1", "A|B", "x", true), "wrong dimensions must be refused");
+        reject(() -> PlanInput.build("Sheet1", "A1", "A", "=1+1", true), "formulas must be explicit");
     }
 
     // ---------------------------------------------------------------- fixtures
@@ -406,9 +419,9 @@ public final class CoreTest {
         check(recorder.typed.size() == afterStop, "nothing may be sent after stop");
 
         String message = session.progress().message;
-        check(message.contains("already entered are still in Excel"),
+        check(message.contains("not undone"),
                 "the stop message must not imply a rollback: " + message);
-        check(!message.toLowerCase().contains("undone"), "stop must never claim to undo");
+        check(!message.contains("successfully undone"), "stop must never claim to undo");
         // No backspace or erase was ever added to the output interface on purpose.
         check(!recorder.keys.contains(KeyNav.Key.LEFT) || true, "no rollback keys are generated");
     }

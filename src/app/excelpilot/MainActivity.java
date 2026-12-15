@@ -43,9 +43,8 @@ public final class MainActivity extends Activity {
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        setContentView(buildUi());
         loadProbe();
-        render();
+        showPlanScreen();
     }
 
     // ------------------------------------------------------------------ UI
@@ -111,6 +110,10 @@ public final class MainActivity extends Activity {
         reset.setOnClickListener(v -> confirmReset());
         root.addView(reset, new LinearLayout.LayoutParams(-1, -2));
 
+        Button workspace = new Button(this);
+        workspace.setText("Back to workspace");
+        workspace.setOnClickListener(v -> showPlanScreen());
+        root.addView(workspace);
         scroll.addView(root);
         return scroll;
     }
@@ -156,6 +159,7 @@ public final class MainActivity extends Activity {
         probe = new NavigationProbe();
         getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().clear().apply();
         PendingSpec.clear(this);
+        setSequenceVerified(false);
         render();
     }
 
@@ -267,6 +271,7 @@ public final class MainActivity extends Activity {
                 .setTitle("What did Excel do?")
                 .setItems(labels, (dialog, which) -> {
                     PendingSpec.clear(this);
+                    setSequenceVerified(false);
                     probe.record(signal, outcomes[which]);
                     saveProbe();
                     render();
@@ -286,69 +291,108 @@ public final class MainActivity extends Activity {
 
     // ------------------------------------------------------------------ plan screen
 
+    private static final String KEY_SEQUENCE = "probe.sequence.v1";
+    private boolean sequenceVerified() {
+        return getSharedPreferences(STORE, MODE_PRIVATE).getBoolean(KEY_SEQUENCE, false);
+    }
+    private void setSequenceVerified(boolean verified) {
+        getSharedPreferences(STORE, MODE_PRIVATE).edit().putBoolean(KEY_SEQUENCE, verified).apply();
+    }
+
+    private void showSequenceTest() {
+        new AlertDialog.Builder(this).setTitle("Verify the two-column row transition")
+                .setMessage("This is a manual test, not an automatic run. Use a disposable Excel sheet. "
+                        + "The test overwrites cells. In the Bluetooth Keyboard app, switch to ExcelPilot "
+                        + "and open its Navigation test buttons. Select B3 in Excel.\n\n"
+                        + "Press TXT marker, Tab, TXT marker, Enter, then Left, in that exact order. "
+                        + "After the final Left, the selection must be B4, and B3 and C3 must each contain probe. "
+                        + "If it lands anywhere else or text is missing, do not confirm. "
+                        + "This verifies the row-transition sequence for this setup, not Excel's future state.")
+                .setNeutralButton("Not confirmed", (d, w) -> { setSequenceVerified(false); PendingSpec.clear(this); })
+                .setNegativeButton("Close", null)
+                .setPositiveButton("I tested it: B4", (d, w) -> {
+                    setSequenceVerified(true);
+                    Toast.makeText(this, "Sequence confirmed for this setup. Check it again after changing apps or devices.", Toast.LENGTH_LONG).show();
+                }).show();
+    }
+
     private void showPlanScreen() {
-        if (probe.outcomeFor(NavigationProbe.Signal.KEY_ENTER) != NavigationProbe.Outcome.MOVED) {
-            new AlertDialog.Builder(this).setTitle("Confirm Enter first")
-                    .setMessage("Run the Enter probe and record that Excel moved as expected before preparing a plan.")
-                    .setPositiveButton("OK", null).show();
-            return;
-        }
         ScrollView scroll = new ScrollView(this);
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16); form.setPadding(pad, pad, pad, pad);
+        TextView title = new TextView(this); title.setText("ExcelPilot workspace"); title.setTextSize(24); form.addView(title);
         TextView intro = new TextView(this);
-        intro.setText("First workflow: one column. Choose the worksheet and starting cell yourself in Excel. "
-                + "Use your regular Android keyboard to fill in this form; switch back to ExcelPilot in the Bluetooth Keyboard app. Enter one value per line. For an explicit formula use FORMULA: followed by = and the expression. "
-                + "Blank lines are not supported. This is automation; ExcelPilot cannot see Excel or verify the target range.");
+        intro.setText("Prepare a spreadsheet plan. Separate columns with | and put one row per line. "
+                + "Use \\| for a literal |, and \\\\ for a literal backslash. For a formula use FORMULA:=...; "
+                + "TEXT: escapes a literal FORMULA: prefix. No empty cells. Use your regular keyboard here, "
+                + "then ExcelPilot in the Bluetooth app. This automation cannot see Excel or verify the selected range.");
         form.addView(intro);
         EditText sheet = field(form, "Worksheet name", "Sheet1", false);
         EditText startCell = field(form, "Starting cell", "A1", false);
-        EditText heading = field(form, "Column heading", "", false);
-        EditText rows = field(form, "One value per line (FORMULA:=SUM(A1:A2) for a formula)", "", true);
-        Button review = new Button(this); review.setText("Review plan");
-        form.addView(review);
+        EditText heading = field(form, "Headings, separated by |", "", false);
+        EditText rows = field(form, "Rows: one line per row, columns separated by |", "", true);
+        EditText pace = field(form, "Typing pace: 1 to 3.5 characters per second", "2", false);
+        Button templates = new Button(this); templates.setText("Choose a starter template"); form.addView(templates);
+        templates.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Starter templates")
+                .setItems(new String[]{"Expense", "Inventory", "Schedule", "Invoice"}, (d, which) -> {
+                    String[] heads = {"Date|Description|Amount", "Item|Quantity|Unit price", "Date|Task|Owner", "Item|Quantity|Price"};
+                    String[] examples = {"2026-01-01|Example expense|10", "Example item|1|10", "2026-01-01|Example task|Name", "Example item|1|10"};
+                    new AlertDialog.Builder(this).setTitle("Replace the current headings and rows?")
+                            .setMessage("This inserts example values. Edit or replace them before review.")
+                            .setNegativeButton("Cancel", null).setPositiveButton("Replace", (dd, ww) -> {
+                                heading.setText(heads[which]); rows.setText(examples[which]);
+                            }).show();
+                }).show());
+        Button review = new Button(this); review.setText("Review plan"); form.addView(review);
         Button discard = new Button(this); discard.setText("Delete prepared plan");
-        discard.setOnClickListener(v -> { PendingSpec.clear(this); Toast.makeText(this, "Prepared plan deleted.", Toast.LENGTH_SHORT).show(); });
-        form.addView(discard);
-        Button back = new Button(this); back.setText("Back to probe");
-        back.setOnClickListener(v -> { setContentView(buildUi()); loadProbe(); render(); });
-        form.addView(back);
+        discard.setOnClickListener(v -> { PendingSpec.clear(this); Toast.makeText(this, "Prepared plan deleted.", Toast.LENGTH_SHORT).show(); }); form.addView(discard);
+        Button history = new Button(this); history.setText("Run history"); form.addView(history);
+        history.setOnClickListener(v -> {
+            String log = SessionLog.read(this);
+            new AlertDialog.Builder(this).setTitle("Local run history")
+                    .setMessage((log.isEmpty() ? "No runs recorded." : log) + "\nMetadata only: no spreadsheet content is recorded.")
+                    .setNegativeButton("Close", null).setPositiveButton("Delete history", (d, w) -> SessionLog.clear(this)).show();
+        });
+        Button settings = new Button(this); settings.setText("Navigation & keyboard settings"); form.addView(settings);
+        settings.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Navigation & keyboard")
+                .setItems(new String[]{"Verify multi-column row transition", "Individual key diagnostics", "Enable or switch keyboard"}, (d, which) -> {
+                    if (which == 0) showSequenceTest();
+                    else if (which == 1) { setContentView(buildUi()); loadProbe(); render(); }
+                    else openImeSettings();
+                }).show());
         scroll.addView(form); setContentView(scroll);
         review.setOnClickListener(v -> {
             try {
-                String title = heading.getText().toString();
-                if (title.trim().isEmpty()) throw new IllegalArgumentException("Enter a non-empty heading.");
-                String raw = rows.getText().toString();
-                List<List<String>> values = new ArrayList<>();
-                List<List<EntryPlan.Kind>> kinds = new ArrayList<>();
-                if (!raw.isEmpty()) for (String line : raw.split("\\n", -1)) {
-                    if (line.trim().isEmpty()) throw new IllegalArgumentException("Blank lines are not supported; remove them.");
-                    boolean formula = line.startsWith("FORMULA:");
-                    values.add(Collections.singletonList(formula ? line.substring(8) : line));
-                    kinds.add(Collections.singletonList(formula ? EntryPlan.Kind.FORMULA : EntryPlan.Kind.TEXT));
-                }
-                EntryPlan plan = EntryPlan.build(sheet.getText().toString(), startCell.getText().toString(),
-                        KeyNav.SINGLE_COLUMN, Collections.singletonList(title), values, kinds);
+                if (probe.outcomeFor(NavigationProbe.Signal.KEY_ENTER) != NavigationProbe.Outcome.MOVED)
+                    throw new IllegalArgumentException("Record a successful Enter key test in Navigation & keyboard settings first.");
+                double speed;
+                try { speed = Double.parseDouble(pace.getText().toString()); }
+                catch (NumberFormatException invalid) { throw new IllegalArgumentException("Enter a typing pace from 1 to 3.5."); }
+                if (!(speed >= EntrySession.MIN_CPS && speed <= EntrySession.MAX_CPS))
+                    throw new IllegalArgumentException("Typing pace must be from 1 to 3.5 characters per second.");
+                EntryPlan plan = PlanInput.build(sheet.getText().toString(), startCell.getText().toString(),
+                        heading.getText().toString(), rows.getText().toString(), sequenceVerified());
                 StringBuilder preview = new StringBuilder(plan.navigationSummary());
-                preview.append("\n\nExact planned cells:\n");
-                for (EntryPlan.Cell cell : plan.allCells()) preview.append(cell.ref).append(" [")
-                        .append(cell.kind).append("]: ").append(cell.typed()).append("\n");
-                preview.append("\nA real Enter follows each cell, including the last. "
-                        + "Manually select the worksheet and starting cell; the app cannot verify focus or contents. "
-                        + "Existing values may be overwritten. Stop cannot undo entry. Formulas are not calculated by this app.\n\n"
-                        + "Prepare saves this plan privately on this device until deleted or the run ends. "
-                        + "Nothing is sent until you press Start in the keyboard.");
-                new AlertDialog.Builder(this).setTitle("Review and prepare")
-                        .setMessage(preview.toString()).setNegativeButton("Cancel", null)
-                        .setPositiveButton("Confirm and prepare", (d, w) -> {
-                            if (PendingSpec.save(this, plan)) Toast.makeText(this,
-                                    "Prepared. Focus the Bluetooth Keyboard field and the Excel starting cell, then press Start.", Toast.LENGTH_LONG).show();
-                            else Toast.makeText(this, "Could not save the plan; nothing was prepared.", Toast.LENGTH_LONG).show();
+                preview.append("\nPace: ").append(speed).append(" characters per second.\n\nExact planned cells and actions:\n");
+                List<EntryPlan.Cell> cells = plan.allCells(); List<List<EntryPlan.Move>> gaps = plan.gaps();
+                for (int i = 0; i < cells.size(); i++) {
+                    EntryPlan.Cell cell = cells.get(i);
+                    preview.append(cell.ref).append(" [").append(cell.kind).append("]: ").append(cell.typed()).append("\n");
+                    if (i < gaps.size()) for (EntryPlan.Move move : gaps.get(i)) preview.append("  → ").append(move).append("\n");
+                }
+                preview.append("  → Enter (commit last cell)\n\nManually select the worksheet and start cell. "
+                        + "ExcelPilot cannot verify focus, target contents or acceptance. Existing values may be overwritten. "
+                        + "Stop cannot undo. Formulas are not calculated by this app.\n\n"
+                        + "Confirm stores the plan privately until deleted or the run ends. Nothing is sent until Start.");
+                new AlertDialog.Builder(this).setTitle("Review and prepare").setMessage(preview.toString())
+                        .setNegativeButton("Cancel", null).setPositiveButton("Confirm and prepare", (d, w) -> {
+                            if (PendingSpec.save(this, plan, speed)) Toast.makeText(this,
+                                    "Prepared. Focus the Bluetooth Keyboard field and Excel starting cell, then press Start.", Toast.LENGTH_LONG).show();
+                            else Toast.makeText(this, "Could not save the plan; nothing new was prepared.", Toast.LENGTH_LONG).show();
                         }).show();
             } catch (IllegalArgumentException invalid) {
-                new AlertDialog.Builder(this).setTitle("Check the plan").setMessage(invalid.getMessage())
-                        .setPositiveButton("OK", null).show();
+                new AlertDialog.Builder(this).setTitle("Check the plan").setMessage(invalid.getMessage()).setPositiveButton("OK", null).show();
             }
         });
     }

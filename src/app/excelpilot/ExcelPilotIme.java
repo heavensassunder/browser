@@ -61,6 +61,10 @@ public final class ExcelPilotIme extends InputMethodService {
             probeButton.setOnClickListener(v -> sendProbe(signal));
             probeRow.addView(probeButton, weight());
         }
+        probeRow.setVisibility(View.GONE);
+        Button toggleProbe = button("Navigation test");
+        toggleProbe.setOnClickListener(v -> probeRow.setVisibility(probeRow.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+        panel.addView(toggleProbe, new LinearLayout.LayoutParams(-1, -2));
         panel.addView(probeRow, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout row = new LinearLayout(this);
@@ -83,8 +87,7 @@ public final class ExcelPilotIme extends InputMethodService {
 
     private String defaultMessage() {
         return "ExcelPilot. Nothing is sent until you press a button.\n\n"
-                + "Probe row: Tab, Enter, arrows and one text control. "
-                + "Press one, look at Excel, then record what happened in the app.";
+                + "Open Navigation test for the individual test buttons.";
     }
 
     private LinearLayout.LayoutParams weight() {
@@ -165,6 +168,11 @@ public final class ExcelPilotIme extends InputMethodService {
             status.setText("The prepared plan could not be loaded, so nothing was sent.");
             return;
         }
+        if (plan.columns() > 1 && !getSharedPreferences("excelpilot.probe", MODE_PRIVATE)
+                .getBoolean("probe.sequence.v1", false)) {
+            status.setText("Multi-column row transition is not confirmed. Nothing was sent; verify it in the app settings.");
+            return;
+        }
         session = new EntrySession(plan, PendingSpec.pace(this), new Bridge(),
                 progress -> main.post(() -> render(progress)));
         session.start();
@@ -198,7 +206,8 @@ public final class ExcelPilotIme extends InputMethodService {
                 || progress.phase == EntrySession.Phase.STOPPED
                 || progress.phase == EntrySession.Phase.FAILED;
         if (finished) {
-            text.append("\n\nStopping cannot undo values already entered in Excel.");
+            text.append("\n\nAndroid acceptance does not prove Excel received the entry. Stopping cannot undo it.");
+            SessionLog.record(this, progress);
             setControls(false, false, false);
             session = null;
             pause.setText("Pause");

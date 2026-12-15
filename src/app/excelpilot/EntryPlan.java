@@ -387,11 +387,11 @@ final class EntryPlan {
      * pin the traversal down.
      *
      * Within a row: Tab. From the end of one data row to the start of the next:
-     * Down once, then Left across the row back to the first column.
+     * Enter once, then Left across the row back to the first column.
      *
      * The heading row is special. The first data row begins one row below its first
      * heading, not below its last heading, so leaving the heading row is a single
-     * Down plus a Left across the full width.
+     * Enter plus Left across the full width.
      */
     List<Move> traversal() {
         List<Move> moves = new ArrayList<>();
@@ -404,14 +404,13 @@ final class EntryPlan {
             Cell next = cells.get(i + 1);
             boolean sameRow = rowOf(current) == rowOf(next);
             if (sameRow) {
-                moves.add(new Move(KeyNav.Key.TAB, 1, "next cell in the row"));
-            } else if (i + 1 == headingCount) {
-                // Leaving the heading row: descend below the first heading's column.
-                moves.add(new Move(KeyNav.Key.ENTER, 1, "move below the heading row"));
-                addLeftIfNeeded(moves, headingCount);
+                KeyNav.Step step = strategy.betweenColumns();
+                if (step == null) throw new IllegalStateException("This strategy cannot move across columns.");
+                moves.add(new Move(step.key, step.times, "next cell in the row"));
             } else {
-                moves.add(new Move(KeyNav.Key.ENTER, 1, "next row, same column"));
-                addLeftIfNeeded(moves, headingCount);
+                List<KeyNav.Step> steps = strategy.rowBreak(headingCount);
+                if (steps.isEmpty()) throw new IllegalStateException("This strategy cannot move to the next row.");
+                for (KeyNav.Step step : steps) moves.add(new Move(step.key, step.times, "next row"));
             }
         }
         return moves;
@@ -436,7 +435,7 @@ final class EntryPlan {
             if (sameRow) {
                 gap.add(flat.get(cursor++));
             } else {
-                // A row break is either (DOWN) or (DOWN, LEFT...) depending on width.
+                // A row break is either (ENTER) or (ENTER, LEFT...) depending on width.
                 gap.add(flat.get(cursor++));
                 if (cursor < flat.size() && flat.get(cursor).key == KeyNav.Key.LEFT) {
                     gap.add(flat.get(cursor++));
@@ -445,16 +444,6 @@ final class EntryPlan {
             grouped.add(java.util.Collections.unmodifiableList(gap));
         }
         return grouped;
-    }
-
-    /**
-     * Step from the last column back to the first. A single-column plan is already at
-     * the first column, so no Left press is generated at all.
-     */
-    private static void addLeftIfNeeded(List<Move> moves, int headingCount) {
-        if (headingCount > 1) {
-            moves.add(new Move(KeyNav.Key.LEFT, headingCount - 1, "return to the first column"));
-        }
     }
 
     /** What the app says it will do, in words, before the user starts. */
