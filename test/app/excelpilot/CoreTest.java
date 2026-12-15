@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class CoreTest {
 
     public static void main(String[] args) throws Exception {
+        tableEditorModel();
         planInputEditor();
         planShape();
         planPreservesExactValues();
@@ -26,12 +27,30 @@ public final class CoreTest {
         pauseAndResume();
         stopDoesNotClaimUndo();
         countdownHoldsEverything();
+        pauseDuringCountdown();
         paceCeiling();
         keyDeliveryFailureFails();
         probeRecommendations();
         System.out.println("Passed: plan shape, exact values, injection guards, cell refs, traversal, "
                 + "navigation honesty, pre-start silence, entry, pause/resume, stop, countdown, pace ceiling, "
                 + "key failure, probe recommendations");
+    }
+
+    private static void tableEditorModel() {
+        TableModel table = new TableModel();
+        table.headings.set(0, "Item"); table.values.get(0).set(0, "Pens");
+        table.addColumn(); table.headings.set(1, "Amount"); table.values.get(0).set(1, "=1+2");
+        table.formulas.get(0).set(1, true);
+        reject(() -> table.build("Sheet1", "A1", false), "unverified multi-column locked");
+        EntryPlan plan = table.build("Sheet1", "A1", true);
+        check(plan.rows().get(0).get(1).kind == EntryPlan.Kind.FORMULA, "formula explicitly marked");
+        check(plan.rows().get(0).get(1).value.equals("=1+2"), "formula retained");
+        table.formulas.get(0).set(1, false);
+        reject(() -> table.build("Sheet1", "A1", true), "unmarked formula rejected");
+        table.addRow(); table.removeRow(); table.removeColumn();
+        check(table.headings.size() == 1 && table.values.get(0).size() == 1, "row and column removal keep model rectangular");
+        table.values.get(0).set(0, "");
+        reject(() -> table.build("Sheet1", "A1", true), "empty cells rejected");
     }
 
     private static void planInputEditor() {
@@ -424,6 +443,22 @@ public final class CoreTest {
         check(!message.contains("successfully undone"), "stop must never claim to undo");
         // No backspace or erase was ever added to the output interface on purpose.
         check(!recorder.keys.contains(KeyNav.Key.LEFT) || true, "no rollback keys are generated");
+    }
+
+    private static void pauseDuringCountdown() throws Exception {
+        Recorder recorder = new Recorder();
+        EntrySession session = new EntrySession(simplePlan(KeyNav.REAL_KEYS), 3.5, recorder, p -> {});
+        session.start(); session.pause();
+        Thread runner = new Thread(session); runner.start();
+        Thread.sleep(3500);
+        check(session.phase() == EntrySession.Phase.PAUSED, "countdown must remain paused");
+        check(recorder.typed.isEmpty() && recorder.keys.isEmpty(), "paused countdown emits nothing");
+        session.resume();
+        check(session.phase() == EntrySession.Phase.COUNTDOWN, "resume returns to countdown, not typing");
+        Thread.sleep(200);
+        check(recorder.typed.isEmpty(), "resumed countdown still delays input");
+        session.stop(); runner.join(5000);
+        check(!runner.isAlive(), "stopping a countdown ends the worker");
     }
 
     private static void countdownHoldsEverything() throws Exception {

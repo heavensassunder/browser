@@ -75,6 +75,7 @@ final class EntrySession implements Runnable {
 
     private volatile Phase phase = Phase.READY;
     private volatile int countdownSeconds = COUNTDOWN_SECONDS;
+    private Phase phaseBeforePause = Phase.READY;
     private volatile int cellIndex;
     private volatile int charactersSent;
     private volatile int cellsAttempted;
@@ -170,6 +171,7 @@ final class EntrySession implements Runnable {
 
     synchronized void pause() {
         if (phase == Phase.TYPING || phase == Phase.COUNTDOWN) {
+            phaseBeforePause = phase;
             phase = Phase.PAUSED;
             publish();
         }
@@ -177,7 +179,7 @@ final class EntrySession implements Runnable {
 
     synchronized void resume() {
         if (phase == Phase.PAUSED) {
-            phase = Phase.TYPING;
+            phase = phaseBeforePause;
             publish();
             notifyAll();
         }
@@ -221,7 +223,7 @@ final class EntrySession implements Runnable {
             if (phase == Phase.STOPPED || phase == Phase.FAILED) return false;
             if (phase == Phase.TYPING) remaining -= slice;
         }
-        return phase == Phase.TYPING;
+        return awaitTyping();
     }
 
     private synchronized void finish(Phase result) {
@@ -241,7 +243,14 @@ final class EntrySession implements Runnable {
             for (; countdownSeconds > 0; countdownSeconds--) {
                 if (phase == Phase.STOPPED) return;
                 publish();
-                Thread.sleep(1000);
+                for (int slice = 0; slice < 10;) {
+                    synchronized (this) {
+                        while (phase == Phase.PAUSED) wait();
+                        if (phase == Phase.STOPPED) return;
+                    }
+                    Thread.sleep(100);
+                    if (phase == Phase.COUNTDOWN) slice++;
+                }
                 if (phase == Phase.STOPPED) return;
             }
             synchronized (this) {
@@ -287,6 +296,7 @@ final class EntrySession implements Runnable {
                 }
                 charactersSent += width;
                 c += width;
+                publish();
             }
             sentCells.add(value);
             publish();

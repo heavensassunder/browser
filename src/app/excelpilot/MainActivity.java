@@ -18,6 +18,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import org.json.JSONObject;
 
 /**
  * The launcher screen.
@@ -40,11 +41,35 @@ public final class MainActivity extends Activity {
     private LinearLayout stepList;
     private TextView result;
     private Button prepareButton;
+    private String workspaceSnapshot;
+    private GeminiUi gemini;
+    private TableEditor editor;
+    private EditText currentSheet, currentStart, currentPace;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         loadProbe();
+        gemini = new GeminiUi(this);
         showPlanScreen();
+        if (savedInstanceState != null) {
+            String draft = savedInstanceState.getString("workspace");
+            if (draft != null) try { loadWorkspace(new JSONObject(draft)); } catch (Exception ignored) { }
+        }
+    }
+
+    @Override protected void onDestroy() {
+        if (gemini != null) gemini.cancel();
+        super.onDestroy();
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        super.onSaveInstanceState(out);
+        if (editor != null && currentSheet != null) try {
+            String snapshot = TableJson.encode(editor.model(), currentSheet.getText().toString(),
+                    currentStart.getText().toString(), currentPace.getText().toString()).toString();
+            // Avoid exceeding Android's activity-state Binder limit; named drafts are separate.
+            if (snapshot.length() <= 100000) out.putString("workspace", snapshot);
+        } catch (Exception ignored) { }
     }
 
     // ------------------------------------------------------------------ UI
@@ -323,27 +348,32 @@ public final class MainActivity extends Activity {
         int pad = dp(16); form.setPadding(pad, pad, pad, pad);
         TextView title = new TextView(this); title.setText("ExcelPilot workspace"); title.setTextSize(24); form.addView(title);
         TextView intro = new TextView(this);
-        intro.setText("Prepare a spreadsheet plan. Separate columns with | and put one row per line. "
-                + "Use \\| for a literal |, and \\\\ for a literal backslash. For a formula use FORMULA:=...; "
-                + "TEXT: escapes a literal FORMULA: prefix. No empty cells. Use your regular keyboard here, "
-                + "then ExcelPilot in the Bluetooth app. This automation cannot see Excel or verify the selected range.");
+        intro.setText("Build and review a table before paced entry. ExcelPilot cannot see Excel or verify the target range. Use your regular keyboard to edit, then switch to ExcelPilot in the Bluetooth app.");
         form.addView(intro);
         EditText sheet = field(form, "Worksheet name", "Sheet1", false);
         EditText startCell = field(form, "Starting cell", "A1", false);
-        EditText heading = field(form, "Headings, separated by |", "", false);
-        EditText rows = field(form, "Rows: one line per row, columns separated by |", "", true);
+        currentSheet = sheet; currentStart = startCell;
+        editor = new TableEditor(this); form.addView(editor);
         EditText pace = field(form, "Typing pace: 1 to 3.5 characters per second", "2", false);
+        currentPace = pace;
         Button templates = new Button(this); templates.setText("Choose a starter template"); form.addView(templates);
         templates.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Starter templates")
                 .setItems(new String[]{"Expense", "Inventory", "Schedule", "Invoice"}, (d, which) -> {
-                    String[] heads = {"Date|Description|Amount", "Item|Quantity|Unit price", "Date|Task|Owner", "Item|Quantity|Price"};
-                    String[] examples = {"2026-01-01|Example expense|10", "Example item|1|10", "2026-01-01|Example task|Name", "Example item|1|10"};
-                    new AlertDialog.Builder(this).setTitle("Replace the current headings and rows?")
-                            .setMessage("This inserts example values. Edit or replace them before review.")
+                    new AlertDialog.Builder(this).setTitle("Replace the current table?")
+                            .setMessage("Example values will be inserted. Edit them before review. The invoice total is an example formula and should be checked.")
                             .setNegativeButton("Cancel", null).setPositiveButton("Replace", (dd, ww) -> {
-                                heading.setText(heads[which]); rows.setText(examples[which]);
+                                try { editor.setModel(template(which)); }
+                                catch (IllegalArgumentException invalid) { Toast.makeText(this, invalid.getMessage(), Toast.LENGTH_LONG).show(); }
                             }).show();
                 }).show());
+        Button save = new Button(this); save.setText("Save draft"); form.addView(save);
+        save.setOnClickListener(v -> saveDraft());
+        Button drafts = new Button(this); drafts.setText("Open or delete drafts"); form.addView(drafts);
+        drafts.setOnClickListener(v -> openDrafts());
+        Button ai = new Button(this); ai.setText("Draft table with Gemini"); form.addView(ai);
+        ai.setOnClickListener(v -> gemini.generate(table -> editor.setModel(table)));
+        Button keys = new Button(this); keys.setText("Gemini key settings"); form.addView(keys);
+        keys.setOnClickListener(v -> gemini.settings());
         Button review = new Button(this); review.setText("Review plan"); form.addView(review);
         Button discard = new Button(this); discard.setText("Delete prepared plan");
         discard.setOnClickListener(v -> { PendingSpec.clear(this); Toast.makeText(this, "Prepared plan deleted.", Toast.LENGTH_SHORT).show(); }); form.addView(discard);
@@ -358,7 +388,7 @@ public final class MainActivity extends Activity {
         settings.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Navigation & keyboard")
                 .setItems(new String[]{"Verify multi-column row transition", "Individual key diagnostics", "Enable or switch keyboard"}, (d, which) -> {
                     if (which == 0) showSequenceTest();
-                    else if (which == 1) { setContentView(buildUi()); loadProbe(); render(); }
+                    else if (which == 1) { rememberWorkspace(); setContentView(buildUi()); loadProbe(); render(); }
                     else openImeSettings();
                 }).show());
         scroll.addView(form); setContentView(scroll);
@@ -371,8 +401,7 @@ public final class MainActivity extends Activity {
                 catch (NumberFormatException invalid) { throw new IllegalArgumentException("Enter a typing pace from 1 to 3.5."); }
                 if (!(speed >= EntrySession.MIN_CPS && speed <= EntrySession.MAX_CPS))
                     throw new IllegalArgumentException("Typing pace must be from 1 to 3.5 characters per second.");
-                EntryPlan plan = PlanInput.build(sheet.getText().toString(), startCell.getText().toString(),
-                        heading.getText().toString(), rows.getText().toString(), sequenceVerified());
+                EntryPlan plan = editor.model().build(sheet.getText().toString(), startCell.getText().toString(), sequenceVerified());
                 StringBuilder preview = new StringBuilder(plan.navigationSummary());
                 preview.append("\nPace: ").append(speed).append(" characters per second.\n\nExact planned cells and actions:\n");
                 List<EntryPlan.Cell> cells = plan.allCells(); List<List<EntryPlan.Move>> gaps = plan.gaps();
@@ -395,6 +424,84 @@ public final class MainActivity extends Activity {
                 new AlertDialog.Builder(this).setTitle("Check the plan").setMessage(invalid.getMessage()).setPositiveButton("OK", null).show();
             }
         });
+        if (workspaceSnapshot != null) {
+            try { loadWorkspace(new JSONObject(workspaceSnapshot)); } catch (Exception ignored) { }
+            workspaceSnapshot = null;
+        }
+    }
+
+    private void rememberWorkspace() {
+        try { workspaceSnapshot = TableJson.encode(editor.model(), currentSheet.getText().toString(),
+                currentStart.getText().toString(), currentPace.getText().toString()).toString(); }
+        catch (Exception ignored) { workspaceSnapshot = null; }
+    }
+
+    private TableModel template(int index) {
+        String[][] headings = {{"Date", "Description", "Amount"}, {"Item", "Quantity", "Unit price"},
+                {"Date", "Task", "Owner"}, {"Item", "Quantity", "Price", "Total"}};
+        String[][] values = {{"2026-01-01", "Example expense", "10"}, {"Example item", "1", "10"},
+                {"2026-01-01", "Example task", "Name"}, {"Example item", "1", "10", "=1*10"}};
+        TableModel table = new TableModel();
+        while (table.headings.size() < headings[index].length) table.addColumn();
+        for (int c = 0; c < headings[index].length; c++) {
+            table.headings.set(c, headings[index][c]); table.values.get(0).set(c, values[index][c]);
+        }
+        if (index == 3) {
+            int[] origin = EntryPlan.parseCellRef(currentStart.getText().toString());
+            String quantity = EntryPlan.cellRef(origin[1] + 1, origin[0] + 1);
+            String price = EntryPlan.cellRef(origin[1] + 2, origin[0] + 1);
+            table.values.get(0).set(3, "=" + quantity + "*" + price);
+            table.formulas.get(0).set(3, true);
+        }
+        return table;
+    }
+
+    private void saveDraft() {
+        EditText name = new EditText(this); name.setSingleLine(true); name.setHint("Draft name");
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Save local draft")
+                .setMessage("Drafts contain your spreadsheet data in private app storage until deleted. They are not backed up by ExcelPilot.")
+                .setView(name).setNegativeButton("Cancel", null).setPositiveButton("Save", null).create();
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String n = name.getText().toString().trim();
+            if (n.isEmpty() || n.length() > 80) { name.setError("Enter a name of up to 80 characters."); return; }
+            Runnable save = () -> {
+                try {
+                    JSONObject data = TableJson.encode(editor.model(), currentSheet.getText().toString(),
+                            currentStart.getText().toString(), currentPace.getText().toString());
+                    if (data.toString().length() > 1000000 || !new DraftStore(this).save(n, data)) throw new Exception();
+                    dialog.dismiss(); Toast.makeText(this, "Draft saved on this device.", Toast.LENGTH_SHORT).show();
+                } catch (Exception error) { Toast.makeText(this, "Could not save the draft.", Toast.LENGTH_LONG).show(); }
+            };
+            if (new DraftStore(this).has(n)) new AlertDialog.Builder(this).setMessage("Replace the existing draft named " + n + "?")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Replace", (d, w) -> save.run()).show();
+            else save.run();
+        });
+    }
+
+    private void openDrafts() {
+        DraftStore store = new DraftStore(this); List<String> names = store.names();
+        if (names.isEmpty()) { Toast.makeText(this, "No saved drafts.", Toast.LENGTH_SHORT).show(); return; }
+        new AlertDialog.Builder(this).setTitle("Saved drafts").setItems(names.toArray(new String[0]), (d, index) -> {
+            String name = names.get(index);
+            new AlertDialog.Builder(this).setTitle(name).setItems(new String[]{"Open (replace current table)", "Delete"}, (dd, action) -> {
+                if (action == 0) new AlertDialog.Builder(this).setMessage("Replace the current workspace with this draft? Save your changes first if needed.")
+                        .setNegativeButton("Cancel", null).setPositiveButton("Open", (ddd, w) -> {
+                            try { loadWorkspace(store.load(name)); }
+                            catch (Exception invalid) { Toast.makeText(this, "The draft could not be read.", Toast.LENGTH_LONG).show(); }
+                        }).show();
+                else new AlertDialog.Builder(this).setMessage("Delete this draft from the device?")
+                        .setNegativeButton("Cancel", null).setPositiveButton("Delete", (ddd, w) -> store.delete(name)).show();
+            }).show();
+        }).show();
+    }
+
+    private void loadWorkspace(JSONObject data) throws Exception {
+        TableModel table = TableJson.decode(data);
+        editor.setModel(table);
+        currentSheet.setText(data.optString("sheet", "Sheet1"));
+        currentStart.setText(data.optString("start", "A1"));
+        currentPace.setText(data.optString("pace", "2"));
     }
 
     private EditText field(LinearLayout parent, String hint, String initial, boolean multiline) {

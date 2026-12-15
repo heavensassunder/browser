@@ -8,6 +8,7 @@ import android.view.View;
 import android.view.inputmethod.InputConnection;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
@@ -27,6 +28,8 @@ public final class ExcelPilotIme extends InputMethodService {
     private final Handler main = new Handler(Looper.getMainLooper());
     private TextView status;
     private LinearLayout probeRow;
+    private ProgressBar progressBar;
+    private double currentPace;
     private Button start;
     private Button pause;
     private Button stop;
@@ -51,6 +54,10 @@ public final class ExcelPilotIme extends InputMethodService {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(status);
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        progressBar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        progressBar.setMax(100);
+        panel.addView(progressBar, new LinearLayout.LayoutParams(-1, -2));
 
         // Probe controls: one press per step, nothing automatic.
         probeRow = new LinearLayout(this);
@@ -173,7 +180,8 @@ public final class ExcelPilotIme extends InputMethodService {
             status.setText("Multi-column row transition is not confirmed. Nothing was sent; verify it in the app settings.");
             return;
         }
-        session = new EntrySession(plan, PendingSpec.pace(this), new Bridge(),
+        currentPace = PendingSpec.pace(this);
+        session = new EntrySession(plan, currentPace, new Bridge(),
                 progress -> main.post(() -> render(progress)));
         session.start();
         setControls(false, true, true);
@@ -201,12 +209,18 @@ public final class ExcelPilotIme extends InputMethodService {
         if (status == null) return;
         StringBuilder text = new StringBuilder(progress.message);
         text.append('\n').append(progress.charactersSent).append('/').append(progress.charactersTotal)
-                .append(" characters");
+                .append(" characters accepted by Android\nPace: ").append(currentPace).append(" characters/second");
+        if (progressBar != null) progressBar.setProgress(progress.charactersTotal == 0 ? 0 :
+                (int)(100L * progress.charactersSent / progress.charactersTotal));
         boolean finished = progress.phase == EntrySession.Phase.COMPLETE
                 || progress.phase == EntrySession.Phase.STOPPED
                 || progress.phase == EntrySession.Phase.FAILED;
         if (finished) {
             text.append("\n\nAndroid acceptance does not prove Excel received the entry. Stopping cannot undo it.");
+            if (progress.phase != EntrySession.Phase.COMPLETE) {
+                if (!progress.currentRef.isEmpty()) text.append("\nLast cell in progress: ").append(progress.currentRef).append(" (not verified).");
+                text.append("\nInspect Excel, including the current cell. Choose your own restart point and prepare a new plan; automatic resume could duplicate or overwrite values.");
+            }
             SessionLog.record(this, progress);
             setControls(false, false, false);
             session = null;
@@ -245,6 +259,7 @@ public final class ExcelPilotIme extends InputMethodService {
         super.onStartInputView(info, restarting);
         if (session == null && start != null) {
             boolean ready = PendingSpec.isReady(this);
+            if (progressBar != null) progressBar.setProgress(0);
             setControls(ready && !ownEditor, false, false);
             status.setText(defaultMessage() + (ready ? "\n\nReviewed plan ready. Select the correct Excel cell, then press Start." : ""));
         }

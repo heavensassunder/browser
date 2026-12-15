@@ -10,7 +10,7 @@ the Excel window **you** focus, and it is honest about what it cannot know.
 
 ## Workspace and navigation safety
 
-The app opens directly to the planning workspace. Enter a worksheet and start cell, headings,
+The app opens directly to a visual table editor. Enter a worksheet and start cell, headings,
 rows, and a typing pace. Review the exact cells and key sequence before confirming; Start is a
 separate action in the keyboard. The app cannot inspect Excel, so select the correct worksheet
 and starting cell yourself, and test in a disposable range first.
@@ -77,6 +77,11 @@ src/app/excelpilot/
   MainActivity.java          planning workspace and navigation settings
   PlanInput.java             validated delimited plan input
   SessionLog.java            local metadata-only run history
+  TableModel.java            editable table structure and validation
+  TableEditor.java           visual cell editor
+  DraftStore.java            private named drafts
+  GeminiClient.java          optional structured Gemini request
+  GeminiVault.java           encrypted, manually selected API key slots
 test/app/excelpilot/
   CoreTest.java              the tests described below
 ```
@@ -160,23 +165,49 @@ exists because that question can only be answered on your tablet.
 
 ## Using the workspace
 
-1. Set the worksheet name, start cell, headings and data. Separate columns with `|`, with
-   one data row per line. Enter `\|` for a literal pipe and `\\` for a backslash.
-   Blank cells and blank lines are not supported. Values are not silently trimmed.
-2. Prefix an explicitly intended formula with `FORMULA:`, for example `FORMULA:=SUM(A2:A3)`.
-   A text value starting with `=` is rejected rather than silently turned into a formula.
-   Use `TEXT:` to enter text beginning with the literal `FORMULA:` prefix.
-3. Starter templates insert example headings and rows; replace them with your own data and
-   review all values and formulas. Multi-column plans require the row-transition test above.
+1. Enter a worksheet and start cell. Use **+ Row**, **− Row**, **+ Column** and **− Column**
+   to edit the table (removal affects the last row or column). Swipe horizontally for more
+   columns. The editor supports up to 100 data rows and 12 columns. All cells must have values.
+2. Check **Formula** only for a formula you intend to type, beginning with `=`. Text that starts
+   with `=` is rejected. No formula is calculated by ExcelPilot. Starter templates contain example
+   values; the invoice's example total refers to the first data row based on the start cell when
+   the template is inserted. Update it if the start cell or rows change, and review every formula.
+3. Use **Save draft** to save a named, possibly incomplete table on this device. Open, replace or
+   delete drafts from the workspace. Drafts contain spreadsheet contents in app-private storage;
+   they are not encrypted by ExcelPilot and are not included in app backup. Uninstalling deletes
+   them. Save your work before navigating away. Prepared plans and run logs are separate from drafts.
 4. Choose 1 to 3.5 characters per second. Review the exact planned cells and key actions,
-   then confirm. This privately stores the plan; it sends nothing yet.
+   then confirm. Confirmation stores the plan privately; it sends nothing yet.
 5. Select the named sheet and starting cell in Excel. Focus the Bluetooth Keyboard app's
-   field, switch to ExcelPilot, and press **Start**. There is a countdown. Pause, resume or
-   stop from the keyboard; stopping cannot undo already-entered data.
+   field, switch to ExcelPilot, and press **Start**. There is a countdown and a progress dashboard.
+   Pause, resume or stop from the keyboard; stopping cannot undo already-entered data.
 6. Verify the result in Excel. Android accepting events does not prove Excel received them,
-   and ExcelPilot does not calculate or verify formulas.
+   and ExcelPilot does not calculate or verify formulas. After interruption, the dashboard shows
+   the last cell in progress, not a verified restart point. Inspect Excel and prepare a new plan;
+   ExcelPilot never automatically replays uncertain cells.
 
 The prepared plan is removed on completion, failure, or stop, or via **Delete prepared plan**.
 It can remain after abrupt termination until explicitly deleted. **Run history** stores only
 local timestamps, outcome and character counts, not spreadsheet data; it can be deleted.
-Templates work offline. There is no AI integration or account in this version.
+Templates and manual planning work offline.
+
+## Optional Gemini table drafting
+
+The app needs Internet permission only for this optional feature. Open **Gemini key settings**
+for your own Google Gemini API key and choose an available model ID. Three manually selectable
+slots are encrypted with a device-local Android Keystore key; saved keys are never displayed.
+You can delete each slot. This is separate from Keyloom's keys: ExcelPilot does not access another
+app's storage. The app makes no automatic retries or key changes to bypass rate limits.
+
+Choose **Draft table with Gemini**, type a request and explicitly press **Send request**. Only
+that request text is sent to Google's Gemini API; the existing table is not sent automatically.
+Do not include confidential information unless you intend to send it. Google's terms, quota and
+potential charges apply. You may cancel a request. Gemini produces structured table data, **not
+executable code**; the app validates the result, asks before replacing your table and always
+requires a separate plan review, confirmation and keyboard Start. Check every cell and formula:
+AI can be wrong. ExcelPilot does not calculate formulas or verify Excel's response.
+
+Gemini connectivity, billing, model availability and Android Keystore behaviour require testing
+on your device with your own account. Core tests do not contact Google. Optional JVM tests of draft
+and Gemini JSON parsing can be run with a local org.json jar using `JSON_JAR=/path/to/json.jar bash
+test-json.sh`; no extra jar is needed to build the Android app.
