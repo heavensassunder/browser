@@ -44,7 +44,8 @@ public final class MainActivity extends Activity {
     private LinearLayout stepList;
     private TextView result;
     private Button prepareButton;
-    private static final int PICK_WORKBOOK = 710;
+    private static final int PICK_WORKBOOK = 710, PICK_PDF = 711;
+    private PdfImport pdfImport;
     private ScrollView workspaceScroll;
     private String workspaceSnapshot;
     private GeminiUi gemini;
@@ -66,6 +67,7 @@ public final class MainActivity extends Activity {
 
     @Override protected void onDestroy() {
         if (gemini != null) gemini.cancel();
+        if (pdfImport != null) pdfImport.cancel();
         super.onDestroy();
     }
 
@@ -433,6 +435,8 @@ public final class MainActivity extends Activity {
         drafts.setOnClickListener(v -> openDrafts());
         Button upload = new Button(this); upload.setText("Import Excel file (.xlsx)"); form.addView(upload);
         upload.setOnClickListener(v -> chooseWorkbook());
+        Button pdf = new Button(this); pdf.setText("Import PDF (best effort)"); form.addView(pdf);
+        pdf.setOnClickListener(v -> choosePdf());
         Button ai = new Button(this); ai.setText("Draft table with Gemini"); form.addView(ai);
         ai.setOnClickListener(v -> gemini.generate(table -> {
             editor.setModel(table);
@@ -571,10 +575,89 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void choosePdf() {
+        new AlertDialog.Builder(this).setTitle("Import a PDF offline")
+                .setMessage("This creates a simple three-column table: PDF page, line number, and extracted text. "
+                        + "It does NOT reconstruct the original table, merged cells, or formatting; reading order and text can be wrong or missing. "
+                        + "Only PDFs with selectable text are supported, not scans or images. Up to 8 MiB and 100 pages. "
+                        + "Review the result before preparing; nothing is sent automatically.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Choose PDF", (d, w) -> {
+                    try {
+                        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                                .setType("application/pdf").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivityForResult(intent, PICK_PDF);
+                    } catch (RuntimeException unavailable) {
+                        Toast.makeText(this, "Could not open the Android file picker.", Toast.LENGTH_LONG).show();
+                    }
+                }).show();
+    }
+
+    private void choosePdfPages(Uri uri) {
+        LinearLayout fields = new LinearLayout(this); fields.setOrientation(LinearLayout.VERTICAL);
+        int padding = dp(16); fields.setPadding(padding, 0, padding, 0);
+        EditText first = new EditText(this); first.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        first.setHint("First page (leave both blank for all)"); fields.addView(first);
+        EditText last = new EditText(this); last.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        last.setHint("Last page"); fields.addView(last);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Which PDF pages?")
+                .setMessage("For a long document, import a few pages at a time. Leave both boxes blank for the whole PDF.")
+                .setView(fields).setNegativeButton("Cancel", null).setPositiveButton("Extract", null).create();
+        dialog.show(); dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String a = first.getText().toString().trim(), b = last.getText().toString().trim();
+            int from = 0, to = 0;
+            if (!a.isEmpty() || !b.isEmpty()) {
+                try { from = Integer.parseInt(a); to = Integer.parseInt(b); }
+                catch (NumberFormatException invalid) { first.setError("Enter both page numbers, or leave both blank."); return; }
+                if (from < 1 || to < from || to > 100) { first.setError("Choose a valid range from page 1 to 100."); return; }
+            }
+            dialog.dismiss(); readPdf(uri, from, to);
+        });
+    }
+
+    private void readPdf(Uri uri, int firstPage, int lastPage) {
+        if (pdfImport != null) pdfImport.cancel();
+        AlertDialog busy = new AlertDialog.Builder(this).setTitle("Reading PDF offline")
+                .setMessage("Extracting selectable text on this device. Large PDFs can take a while.")
+                .setNegativeButton("Cancel", null).setCancelable(false).create();
+        final PdfImport importer = new PdfImport(this, new PdfImport.Callback() {
+            public void success(TableModel table, int pages, int emptyPages, int protectedLines) {
+                pdfImport = null;
+                if (isDestroyed() || !busy.isShowing()) return;
+                busy.dismiss();
+                String warnings = emptyPages == 0 ? "" : "\n\n" + emptyPages + " page(s) had no selectable text and are missing (possibly scanned).";
+                if (protectedLines > 0) warnings += "\n\n" + protectedLines + " line(s) beginning with formula-like characters were prefixed with 'Text: ' for safety.";
+                new AlertDialog.Builder(MainActivity.this).setTitle("Load extracted PDF text?")
+                        .setMessage("Extracted " + table.values.size() + " lines from " + pages + " selected pages into three columns: PDF page, line, and text. "
+                                + "This is not the original table layout. Text order, columns, and content can be wrong or missing. "
+                                + "Line breaks and control characters are converted to spaces. Excel may reinterpret values. "
+                                + "Loading replaces the current editor table. Review carefully before preparing. "
+                                + "Select your actual Excel worksheet and starting cell yourself." + warnings)
+                        .setNegativeButton("Cancel", null).setPositiveButton("Load into editor", (d, w) -> {
+                            editor.setModel(table); currentSheet.setText("PDF Import"); currentStart.setText("A1");
+                            Toast.makeText(MainActivity.this, "PDF text loaded. Review the table before preparing.", Toast.LENGTH_LONG).show();
+                            if (workspaceScroll != null) workspaceScroll.post(() -> workspaceScroll.smoothScrollTo(0, editor.getTop()));
+                        }).show();
+            }
+            public void failure(String message) {
+                pdfImport = null;
+                if (isDestroyed() || !busy.isShowing()) return;
+                busy.dismiss();
+                new AlertDialog.Builder(MainActivity.this).setTitle("Could not import PDF").setMessage(message)
+                        .setPositiveButton("OK", null).show();
+            }
+        });
+        pdfImport = importer;
+        busy.show();
+        busy.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> { importer.cancel(); pdfImport = null; busy.dismiss(); });
+        importer.start(uri, firstPage, lastPage);
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode != PICK_WORKBOOK || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
         Uri uri = data.getData();
+        if (requestCode == PICK_PDF) { choosePdfPages(uri); return; }
+        if (requestCode != PICK_WORKBOOK) return;
         AlertDialog busy = new AlertDialog.Builder(this).setTitle("Reading workbook")
                 .setMessage("Reading the selected file on this device. No file is uploaded to Gemini.")
                 .setNegativeButton("Cancel", null).show();

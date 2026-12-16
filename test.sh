@@ -32,3 +32,7 @@ fi
 
 echo 'Running tests…'
 java -ea -cp "$classes" app.excelpilot.CoreTest
+
+# Optional standalone PDF layout tests; Android/Termux builds do not require Node.js.
+if command -v node >/dev/null 2>&1; then node test/pdf/extract.test.js; node test/pdf/runtime.test.js;
+else echo 'PDF JavaScript tests skipped (Node.js is not installed).'; fi

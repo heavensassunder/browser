@@ -206,6 +206,24 @@ It can remain after abrupt termination until explicitly deleted. **Run history**
 local timestamps, outcome and character counts, not spreadsheet data; it can be deleted.
 Templates and manual planning work offline.
 
+## Import a PDF offline (best effort)
+
+Choose **Import PDF (best effort)** and optionally select a page range. The app extracts selectable text locally, then offers an
+editable three-column table: PDF page, line number and extracted text. It does not create a
+workbook file; after review and Prepare, the keyboard types the table into the Excel cell you
+select. This is **not** a reconstruction of the PDF's original rows, columns, merges or formatting.
+Extraction may omit or misorder text. Pages with no selectable text are reported; scanned/image-only
+PDFs require OCR and are not supported. Some PDFs with unusual fonts or encryption cannot be read.
+Whitespace and control characters are normalized, long lines split, and lines beginning with
+`=`, `+`, `-` or `@` get a `Text: ` prefix to reduce formula-injection risk. Excel may still
+reinterpret values. Review before using the result and do not use it for critical data without
+verification. Multi-column navigation must be verified just as for other three-column plans.
+
+PDFs are limited to 8 MiB, 100 pages, 8,000 extracted lines and 1.5 million extracted characters;
+the ordinary plan limits still apply. Large documents can take a long time to type at the safety
+pace. Extraction uses bundled PDF.js in a network-blocked WebView, never uploads the document,
+and may require an updated Android System WebView. PDF.js license details are in `third_party/`.
+
 ## Import an Excel workbook
 
 Use **Import Excel file (.xlsx)** and select a local workbook with Android's file picker. Choose a

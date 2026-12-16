@@ -1,0 +1,12 @@
+'use strict';
+const assert = require('assert');
+const {linesFromItems} = require('../../assets/pdf-import/extract.js');
+const item = (x,y,str) => ({transform:[1,0,0,10,x,y], height:10, width:10, str});
+assert.deepStrictEqual(linesFromItems([item(30,100,'right'), item(2,100,'left'), item(2,80,'second\tline')]), ['left right', 'second line']);
+assert.deepStrictEqual(linesFromItems([item(0,0,'  \u0000 ')]), []);
+const input = 'a'.repeat(1799) + '😀' + 'b';
+const result = linesFromItems([item(0,0,input)]);
+assert.equal(result.join(''), input);
+assert(result.every(s => s.length <= 1800));
+assert.throws(() => linesFromItems(Array(50001).fill(item(0,0,'x'))));
+console.log('Passed: PDF text line ordering, controls, Unicode splitting and fragment limit');

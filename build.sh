@@ -73,7 +73,7 @@ mkdir -p "$work"/{gen,classes,dex}
 
 echo 'Compiling Android resources and Java…'
 aapt2 compile --dir res -o "$work/res.zip"
-aapt2 link -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java "$work/gen" \
+aapt2 link -I "$ANDROID_JAR" --manifest AndroidManifest.xml --java "$work/gen" -A assets \
     -o "$work/unsigned.apk" "$work/res.zip"
 
 javac -encoding UTF-8 --release 8 -Xlint:-options -classpath "$ANDROID_JAR" \
