@@ -465,7 +465,7 @@ public final class MainActivity extends Activity {
             editor.setModel(table);
             Toast.makeText(this, "Gemini draft added to the table above. Review and edit it before preparing.", Toast.LENGTH_LONG).show();
             scroll.post(() -> scroll.smoothScrollTo(0, editor.getTop()));
-        }));
+        }, pace.getText().toString(), labMode.isChecked(), breaks.isChecked(), varied.isChecked()));
         Button keys = new Button(this); keys.setText("Gemini key settings"); form.addView(keys);
         keys.setOnClickListener(v -> gemini.settings());
         Button review = new Button(this); review.setText("Review plan"); form.addView(review);

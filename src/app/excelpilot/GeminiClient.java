@@ -9,7 +9,7 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import javax.net.ssl.HttpsURLConnection;
 
-/** One explicitly approved HTTPS request, no retries, rotation, or generated-code execution. */
+/** Explicitly approved HTTPS requests; no retries, key rotation, or code execution. */
 final class GeminiClient {
     static final class Failure extends Exception {
         private static final long serialVersionUID = 1L;
@@ -20,8 +20,8 @@ final class GeminiClient {
     static boolean validModel(String value) { return value != null && value.matches("gemini-[a-zA-Z0-9][a-zA-Z0-9_.-]{0,99}"); }
     static boolean validKey(String value) { return value != null && value.matches("[a-zA-Z0-9_.-]{12,512}"); }
     void cancel() { cancelled = true; HttpsURLConnection c = connection; if (c != null) new Thread(c::disconnect).start(); }
+    boolean isCancelled() { return cancelled; }
     TableModel generate(String key, String model, String prompt) throws Exception {
-        if (!validKey(key) || !validModel(model)) throw new Failure("Check the selected Gemini key and model.");
         String instruction = "Create a practical, small table for Excel, based on the user's request. "
                 + "Return only a JSON object with keys headings and rows. Headings is an array of strings; "
                 + "rows is an array of arrays. Each cell is an object with kind TEXT or FORMULA and a string value. "
@@ -29,6 +29,23 @@ final class GeminiClient {
                 + "Every row has the same number of cells as headings. Do not include empty cells. "
                 + "Only use FORMULA when the user requests a formula; formula values must start with =. "
                 + "Maximum 12 columns, 100 data rows; no code or instructions.";
+        return send(key, model, prompt, instruction);
+    }
+    TableModel generateBatch(String key, String model, String prompt, java.util.List<String> headings, int rowsSoFar, int batch) throws Exception {
+        String instruction = "Create one batch of a longer Excel table from the request. "
+                + "Return only JSON with headings and rows. Headings is an array of strings; rows is an array of arrays. "
+                + "Use ordinary strings or numbers for text cells. Only if formulas are explicitly requested, use "
+                + "a cell object with kind FORMULA and value starting with =. No code or instructions. "
+                + "Use 1 to 12 columns and aim for 40 new data rows (at most 100). Every row must match the headings width. "
+                + "Do not use blank cells, embedded line breaks or tabs. Values must be at most 2000 characters each. "
+                + "Make distinct, realistic example rows without claiming they are factual. Do not repeat headings as a row.";
+        String batchPrompt = prompt + "\n\nBatch " + batch + "; already generated " + rowsSoFar + " data rows. "
+                + "Produce the next distinct rows rather than summarizing or stopping early. If the table includes a row or record number, start at " + (rowsSoFar + 1) + ".";
+        if (headings != null) batchPrompt += " Use exactly these same headings, spelling and order: " + new JSONArray(headings).toString();
+        return send(key, model, batchPrompt, instruction);
+    }
+    private TableModel send(String key, String model, String prompt, String instruction) throws Exception {
+        if (!validKey(key) || !validModel(model)) throw new Failure("Check the selected Gemini key and model.");
         JSONObject body = requestBody(prompt, instruction);
         byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
         HttpsURLConnection http = (HttpsURLConnection) new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent").openConnection();

@@ -58,47 +58,92 @@ final class GeminiUi {
         active = null;
         if (pending != null) pending.cancel();
     }
-    void generate(Result result) {
+    void generate(Result result, String paceInput, boolean labMode, boolean breaks, boolean varied) {
         if (active != null) { Toast.makeText(activity, "A Gemini request is already running.", Toast.LENGTH_SHORT).show(); return; }
         if (!vault.has(vault.active())) { new AlertDialog.Builder(activity).setMessage("Add and select your own Gemini API key first.").setPositiveButton("Key settings", (d, w) -> settings()).setNegativeButton("Cancel", null).show(); return; }
-        EditText prompt = new EditText(activity); prompt.setHint("Describe the spreadsheet you want"); prompt.setMinLines(3);
+        LinearLayout form = new LinearLayout(activity); form.setOrientation(LinearLayout.VERTICAL);
+        EditText prompt = new EditText(activity); prompt.setHint("Describe the spreadsheet you want"); prompt.setMinLines(3); form.addView(prompt);
+        EditText hours = new EditText(activity); hours.setSingleLine();
+        hours.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        hours.setHint("Optional content length in hours, e.g. 2 or 5"); form.addView(hours);
+        String reference = labMode ? "Lab Mode: estimates use a 2 CPS reference only; actual random typing and breaks are unpredictable."
+                : "The length estimate uses your normal pace (" + paceInput + " CPS) and optional timing breaks. It does not change your pace or target-duration settings.";
         AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Draft with Gemini")
-                .setMessage("Only the text you enter here is sent to Google, using the selected key and model. Do not include confidential information unless you intend to share it. The current table is not sent. Charges and quotas may apply.")
-                .setView(prompt).setNegativeButton("Cancel", null).setPositiveButton("Send request", null).create();
+                .setMessage("Leave hours blank for one small draft. Enter hours to request multiple batches, up to 30 requests, until the estimated typing time is reached. "
+                        + "This can take time, consume quota and incur charges. Your prompt is sent with each request; headings generated in the first batch are sent again for consistency. "
+                        + "The existing table is not sent. Google may receive whatever you enter here. " + reference)
+                .setView(form).setNegativeButton("Cancel", null).setPositiveButton("Send request", null).create();
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String text = prompt.getText().toString();
             if (text.trim().isEmpty() || text.length() > 12000) { prompt.setError("Enter a request up to 12,000 characters."); return; }
+            String duration = hours.getText().toString().trim(); double target = 0, pace = 2;
+            if (!duration.isEmpty()) {
+                try { target = Double.parseDouble(duration); }
+                catch (NumberFormatException invalid) { hours.setError("Enter hours as a number, such as 2 or 5."); return; }
+                if (!Double.isFinite(target) || target <= 0 || target > 12) { hours.setError("Choose a duration greater than 0 and at most 12 hours."); return; }
+                if (!labMode) {
+                    try { pace = Double.parseDouble(paceInput.trim()); }
+                    catch (NumberFormatException invalid) { hours.setError("Set a valid normal typing pace in the workspace first."); return; }
+                    if (!(pace >= 1 && pace <= 3.5)) { hours.setError("Set a normal pace from 1 to 3.5 CPS in the workspace first."); return; }
+                }
+            }
             int selected = vault.active(); String model = vault.model();
-            dialog.dismiss(); request(text, selected, model, result);
+            dialog.dismiss(); request(text, selected, model, result, target, pace, labMode, breaks, varied);
         });
     }
-    private void request(String prompt, int slot, String model, Result result) {
+    private static String duration(long millis) {
+        long seconds = (millis + 999) / 1000;
+        return (seconds / 3600) + "h " + ((seconds % 3600) / 60) + "m " + (seconds % 60) + "s";
+    }
+    private void request(String prompt, int slot, String model, Result result, double hours, double pace,
+                         boolean labMode, boolean breaks, boolean varied) {
         GeminiClient client = new GeminiClient();
         active = client;
         AlertDialog waiting = new AlertDialog.Builder(activity).setTitle("Generating table")
                 .setMessage("Sending your request to Gemini. No Excel input is sent.")
-                .setNegativeButton("Cancel request", (d, w) -> cancel()).setCancelable(false).show();
+                .setNegativeButton(hours > 0 ? "Stop and review completed batches" : "Cancel request", null).setCancelable(false).create();
+        waiting.show();
+        waiting.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+            client.cancel(); waiting.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(false);
+            waiting.setMessage("Stopping the current request. Completed batches, if any, will be offered for review.");
+        });
         new Thread(() -> {
             try {
                 String key = vault.unlock(slot);
-                TableModel table = client.generate(key, model, prompt);
+                GeminiSeries.Result series = null;
+                TableModel table;
+                if (hours > 0) {
+                    series = GeminiSeries.run((headings, rows, batch) -> client.generateBatch(key, model, prompt, headings, rows, batch),
+                            (long)Math.ceil(hours * 3600000), pace, !labMode && breaks, !labMode && varied,
+                            (next, rows, estimated) -> activity.runOnUiThread(() -> {
+                                if (active == client && waiting.isShowing() && !client.isCancelled())
+                                    waiting.setMessage("Request " + next + " of " + GeminiSeries.MAX_REQUESTS + ". Completed " + rows + " rows; estimated active time " + duration(estimated) + ". No Excel input is sent.");
+                            }), client::isCancelled);
+                    table = series.table;
+                } else table = client.generate(key, model, prompt);
+                final GeminiSeries.Result completed = series;
+                final TableModel completedTable = table;
                 activity.runOnUiThread(() -> {
                     if (active != client || activity.isDestroyed() || !waiting.isShowing()) return;
-                    active = null;
-                    waiting.dismiss();
+                    active = null; waiting.dismiss();
+                    if (completedTable == null || (completed == null && client.isCancelled())) { Toast.makeText(activity, "Stopped; no completed batch was available.", Toast.LENGTH_LONG).show(); return; }
+                    String summary = completed == null ? "Gemini returned a draft."
+                            : "Completed " + completedTable.values.size() + " rows in " + completed.requests + " requests. "
+                            + "Estimated active time at the reference pace: " + duration(completed.estimatedMs) + ". "
+                            + (completed.reached ? "The requested estimate was reached." : "The requested estimate was not reached. " + completed.reason)
+                            + (labMode ? " Lab Mode's actual time is unpredictable." : "");
                     new AlertDialog.Builder(activity).setTitle("Replace the current table?")
-                            .setMessage("Gemini returned a draft. It may contain errors or unsafe formulas. Review every cell. No input has been sent to Excel.")
-                            .setNegativeButton("Keep current table", null).setPositiveButton("Use draft", (d, w) -> result.accept(table)).show();
+                            .setMessage(summary + " Gemini may repeat rows, invent information or produce unsafe formulas. Review every cell. No input has been sent to Excel.")
+                            .setNegativeButton("Keep current table", null).setPositiveButton("Use draft", (d, w) -> result.accept(completedTable)).show();
                 });
             } catch (Exception failure) {
                 activity.runOnUiThread(() -> {
                     if (active != client || activity.isDestroyed() || !waiting.isShowing()) return;
-                    active = null;
-                    waiting.dismiss();
-                    // Network and parsing errors must never expose a key, prompt or response body.
+                    active = null; waiting.dismiss();
                     String message;
-                    if (failure instanceof GeminiClient.Failure) message = failure.getMessage();
+                    if (client.isCancelled()) message = "Request stopped. No completed batch was available.";
+                    else if (failure instanceof GeminiClient.Failure) message = failure.getMessage();
                     else if (failure instanceof java.net.SocketTimeoutException) message = "Gemini took too long to respond. Check the connection and try a smaller request.";
                     else if (failure instanceof java.io.IOException) message = "Could not reach Gemini. Check your internet connection and try again.";
                     else message = "Could not open the selected key or read the response. Check key settings and try a smaller request.";
