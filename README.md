@@ -80,6 +80,7 @@ src/app/excelpilot/
   TableModel.java            editable table structure and validation
   TableEditor.java           visual cell editor
   DraftStore.java            private named drafts
+  XlsxImport.java            bounded offline .xlsx worksheet import
   GeminiClient.java          optional structured Gemini request
   GeminiVault.java           encrypted, manually selected API key slots
 test/app/excelpilot/
@@ -204,6 +205,29 @@ The prepared plan is removed on completion, failure, or stop, or via **Delete pr
 It can remain after abrupt termination until explicitly deleted. **Run history** stores only
 local timestamps, outcome and character counts, not spreadsheet data; it can be deleted.
 Templates and manual planning work offline.
+
+## Import an Excel workbook
+
+Use **Import Excel file (.xlsx)** and select a local workbook with Android's file picker. Choose a
+worksheet, then confirm before it replaces the current editor table. Reading is offline; the file
+is not sent to Gemini. The app loads the used cells into their relative row and column positions,
+sets the worksheet name, and suggests the used range's top-left cell as the starting cell. You
+must select that worksheet and cell yourself on the PC: ExcelPilot cannot control or see Excel.
+
+The first used row is treated as headings; it cannot contain formulas. Blank cells within the
+used range appear blank and must be filled before entry: the app will not clear existing target
+cells. The editor supports at most 12 columns and 100 data rows, with up to 300 characters per
+cell. Workbooks are limited to 16 MiB compressed and 16 MiB uncompressed. Encrypted workbooks,
+old `.xls` files, Excel error cells, shared/array formulas and formulas in the heading row are
+not supported. Ordinary formula text is imported explicitly as a formula; formulas retain their
+original references if you change the start cell, and ExcelPilot does not calculate them. Some
+formula constructs are rejected during plan validation; edit them before preparing.
+
+Import does **not** reproduce formatting, number formats, charts, macros, images, merged layouts
+or calculated results. Dates and currency can appear as raw numeric values, and Excel may
+reinterpret values when typed. Review and edit every cell and formula before preparing a run.
+Use a disposable worksheet first. Imported content stays on the device unless you separately
+include it in a Gemini prompt; named drafts contain data until you delete them.
 
 ## Lab Mode (synthetic test data only)
 

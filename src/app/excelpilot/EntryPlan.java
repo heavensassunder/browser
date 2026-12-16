@@ -74,7 +74,7 @@ final class EntryPlan {
     static final int MAX_CELL_CHARS = 300;
 
     private static final Pattern SHEET_NAME = Pattern.compile("[A-Za-z0-9 _&()'-]{1,31}");
-    private static final Pattern CELL_REF = Pattern.compile("([A-Z]{1,3})([1-9][0-9]{0,4})");
+    private static final Pattern CELL_REF = Pattern.compile("([A-Z]{1,3})([1-9][0-9]{0,6})");
     private static final Pattern COLUMN_LETTERS = Pattern.compile("[A-Z]{1,3}");
 
     private final String sheetName;

@@ -17,11 +17,12 @@ core="src/app/excelpilot/KeyNav.java
       src/app/excelpilot/PlanInput.java
       src/app/excelpilot/TableModel.java
       src/app/excelpilot/TimingProfile.java
-      src/app/excelpilot/LabProfile.java"
+      src/app/excelpilot/LabProfile.java
+      src/app/excelpilot/XlsxImport.java"
 
 echo 'Compiling the pure-Java core…'
 javac -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:-options \
-    -d "$classes" $core test/app/excelpilot/CoreTest.java
+    -d "$classes" $core test/app/excelpilot/CoreTest.java test/app/excelpilot/XlsxImportTest.java
 
 if grep -l 'import android' $core >/dev/null 2>&1; then
     echo 'The core must stay free of android imports so it can be tested off-device.' >&2

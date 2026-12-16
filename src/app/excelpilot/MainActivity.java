@@ -6,6 +6,8 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.net.Uri;
+import java.io.InputStream;
 import android.provider.Settings;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
@@ -43,6 +45,8 @@ public final class MainActivity extends Activity {
     private LinearLayout stepList;
     private TextView result;
     private Button prepareButton;
+    private static final int PICK_WORKBOOK = 710;
+    private ScrollView workspaceScroll;
     private String workspaceSnapshot;
     private GeminiUi gemini;
     private TableEditor editor;
@@ -368,6 +372,7 @@ public final class MainActivity extends Activity {
 
     private void showPlanScreen() {
         ScrollView scroll = new ScrollView(this);
+        workspaceScroll = scroll;
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16); form.setPadding(pad, pad, pad, pad);
@@ -427,6 +432,8 @@ public final class MainActivity extends Activity {
         save.setOnClickListener(v -> saveDraft());
         Button drafts = new Button(this); drafts.setText("Open or delete drafts"); form.addView(drafts);
         drafts.setOnClickListener(v -> openDrafts());
+        Button upload = new Button(this); upload.setText("Import Excel file (.xlsx)"); form.addView(upload);
+        upload.setOnClickListener(v -> chooseWorkbook());
         Button ai = new Button(this); ai.setText("Draft table with Gemini"); form.addView(ai);
         ai.setOnClickListener(v -> gemini.generate(table -> {
             editor.setModel(table);
@@ -524,6 +531,89 @@ public final class MainActivity extends Activity {
             try { loadWorkspace(new JSONObject(workspaceSnapshot)); } catch (Exception ignored) { }
             workspaceSnapshot = null;
         }
+    }
+
+    private void chooseWorkbook() {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("*/*");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivityForResult(intent, PICK_WORKBOOK);
+        } catch (RuntimeException unavailable) {
+            new AlertDialog.Builder(this).setMessage("Could not open the Android file picker on this device.")
+                    .setPositiveButton("OK", null).show();
+        }
+    }
+
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != PICK_WORKBOOK || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        Uri uri = data.getData();
+        AlertDialog busy = new AlertDialog.Builder(this).setTitle("Reading workbook")
+                .setMessage("Reading the selected file on this device. No file is uploaded to Gemini.")
+                .setNegativeButton("Cancel", null).show();
+        new Thread(() -> {
+            try {
+                InputStream input = getContentResolver().openInputStream(uri);
+                if (input == null) throw new java.io.IOException("The selected file could not be opened.");
+                XlsxImport.Workbook workbook = XlsxImport.open(input);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || !busy.isShowing()) return;
+                    busy.dismiss(); chooseWorksheet(workbook);
+                });
+            } catch (Exception problem) { reportImportFailure(busy, problem); }
+        }, "Read Excel workbook").start();
+    }
+
+    private void chooseWorksheet(XlsxImport.Workbook workbook) {
+        String[] labels = new String[workbook.sheets.size()];
+        for (int i = 0; i < labels.length; i++) {
+            XlsxImport.Sheet sheet = workbook.sheets.get(i);
+            labels[i] = sheet.name + (sheet.state != null && !sheet.state.equals("visible") ? " (hidden)" : "");
+        }
+        new AlertDialog.Builder(this).setTitle("Choose a worksheet")
+                .setItems(labels, (d, index) -> readWorksheet(workbook, index)).setNegativeButton("Cancel", null).show();
+    }
+
+    private void readWorksheet(XlsxImport.Workbook workbook, int index) {
+        AlertDialog busy = new AlertDialog.Builder(this).setTitle("Reading worksheet")
+                .setMessage("Building a local table preview…").setNegativeButton("Cancel", null).show();
+        new Thread(() -> {
+            try {
+                XlsxImport.Result result = workbook.readSheet(index);
+                runOnUiThread(() -> {
+                    if (isDestroyed() || !busy.isShowing()) return;
+                    busy.dismiss();
+                    String notes = "The first used row becomes headings. Suggested worksheet: " + result.sheetName
+                            + "; suggested start: " + result.startRef + ". The existing editor table will be replaced.\n\n"
+                            + (result.blankCells > 0 ? result.blankCells + " blank cells are shown as blanks; fill them before preparing. They will NOT clear existing Excel cells.\n\n" : "")
+                            + (result.merged ? "This sheet contains merged cells. Merging is not recreated; inspect the layout carefully.\n\n" : "")
+                            + "Only cell contents and ordinary formulas are imported, not formatting, charts, images, macros, or calculated results. "
+                            + "Dates and currency may appear as raw numbers; review them. Formulas keep their original references, even if you change the start cell. "
+                            + "Excel may reinterpret numbers and text, and formulas may reference external locations. The app cannot select or inspect Excel. "
+                            + "Choose the worksheet and start cell yourself, then review everything before Start.";
+                    new AlertDialog.Builder(this).setTitle("Import this worksheet?").setMessage(notes)
+                            .setNegativeButton("Cancel", null).setPositiveButton("Load into editor", (d, w) -> {
+                                editor.setModel(result.table); currentSheet.setText(result.sheetName); currentStart.setText(result.startRef);
+                                Toast.makeText(this, "Worksheet loaded. Review and edit every cell.", Toast.LENGTH_LONG).show();
+                                if (workspaceScroll != null) workspaceScroll.post(() -> workspaceScroll.smoothScrollTo(0, editor.getTop()));
+                            }).show();
+                });
+            } catch (Exception problem) { reportImportFailure(busy, problem); }
+        }, "Read Excel worksheet").start();
+    }
+
+    private void reportImportFailure(AlertDialog busy, Exception problem) {
+        runOnUiThread(() -> {
+            if (isDestroyed() || !busy.isShowing()) return;
+            busy.dismiss();
+            String detail = problem instanceof java.io.IOException || problem instanceof org.xml.sax.SAXException
+                    ? problem.getMessage() : null;
+            if (detail == null || detail.length() > 300) detail = "The file could not be read. Use an unencrypted .xlsx workbook.";
+            new AlertDialog.Builder(this).setTitle("Could not import workbook").setMessage(detail)
+                    .setPositiveButton("OK", null).show();
+        });
     }
 
     private void rememberWorkspace() {

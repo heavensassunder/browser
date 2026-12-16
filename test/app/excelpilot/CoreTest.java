@@ -11,6 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class CoreTest {
 
     public static void main(String[] args) throws Exception {
+        XlsxImportTest.run();
         tableEditorModel();
         planInputEditor();
         planShape();
@@ -39,7 +40,7 @@ public final class CoreTest {
         probeRecommendations();
         System.out.println("Passed: plan shape, exact values, injection guards, cell refs, traversal, "
                 + "navigation honesty, pre-start silence, entry, pause/resume, stop, countdown, pace ceiling, "
-                + "key failure, probe recommendations, lab timing, typo correction/failure, lab pause/stop");
+                + "key failure, probe recommendations, lab timing, typo correction/failure, lab pause/stop, xlsx import");
     }
 
     private static void tableEditorModel() {
