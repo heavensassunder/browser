@@ -38,7 +38,9 @@ public final class ExcelPilotIme extends InputMethodService {
     private volatile InputConnection connection;
     private boolean ownEditor;
     private boolean loading;
-    private int inputEpoch, loadToken;
+    private int inputEpoch, loadToken, sessionGeneration;
+    private boolean viewActive, resumeArmed, destroyed;
+    private String inputPackage, runPackage, runToken;
 
     @Override public View onCreateInputView() {
         float density = getResources().getDisplayMetrics().density;
@@ -97,14 +99,43 @@ public final class ExcelPilotIme extends InputMethodService {
         start.setOnClickListener(v -> onStart());
         pause.setOnClickListener(v -> onPauseResume());
         stop.setOnClickListener(v -> onStop());
-        setControls(PendingSpec.isReady(this), false, false);
-        status.setText(defaultMessage() + (PendingSpec.isReady(this) ? "\n\nReviewed plan ready. Select the correct Excel cell, then press Start." : ""));
+        if (session != null) render(session.progress());
+        else {
+            boolean ready = PendingSpec.isReady(this) && !PendingSpec.hasRun(this);
+            setControls(ready, false, false);
+            status.setText(initialMessage(ready));
+        }
         return panel;
     }
 
     private String defaultMessage() {
         return "ExcelPilot. Nothing is sent until you press a button.\n\n"
                 + "Open Navigation test for the individual test buttons.";
+    }
+
+    private String initialMessage(boolean ready) {
+        if (PendingSpec.hasRun(this)) return "A previous run was interrupted when the keyboard stopped. The position in Excel is unknown. "
+                + "Inspect Excel, then use Delete prepared plan in ExcelPilot to discard the interrupted run before preparing again.";
+        return defaultMessage() + (ready ? "\n\nReviewed plan ready. Select the correct Excel cell, then press Start." : "");
+    }
+
+    private static String duration(long millis) {
+        long seconds = Math.max(0, (millis + 999) / 1000);
+        return (seconds / 3600) + "h " + ((seconds % 3600) / 60) + "m " + (seconds % 60) + "s";
+    }
+
+    private void showPreparedEstimate() {
+        if (!viewActive || !PendingSpec.isReady(this) || PendingSpec.hasRun(this) || ownEditor) return;
+        final int epoch = inputEpoch;
+        new Thread(() -> {
+            PendingSpec.Prepared prepared = PendingSpec.read(this);
+            main.post(() -> {
+                if (destroyed || !viewActive || inputEpoch != epoch || session != null || loading || prepared == null || PendingSpec.hasRun(this)) return;
+                String estimate = prepared.lab != null ? "Lab Mode uses random delays and breaks; finish time is unpredictable."
+                        : "Estimated active time: " + duration(prepared.timing.estimatedMs) + " (plus countdown and manual pauses).";
+                status.setText(initialMessage(true) + "\n\n" + estimate);
+            });
+        }, "Estimate reviewed plan").start();
     }
 
     private LinearLayout.LayoutParams weight() {
@@ -190,12 +221,14 @@ public final class ExcelPilotIme extends InputMethodService {
             status.setText("No focused text field. Focus the Bluetooth Keyboard app's field and try again.");
             return;
         }
+        if (PendingSpec.hasRun(this)) { status.setText(initialMessage(false)); return; }
         if (!PendingSpec.isReady(this)) {
             status.setText("No reviewed plan is prepared.\n\n"
                     + "Open ExcelPilot, review a plan, then press Prepare. "
                     + "Nothing will be sent from here.");
             return;
         }
+        if (inputPackage == null || inputPackage.isEmpty()) { status.setText("The focused app could not be identified. Nothing was sent."); return; }
         if (loading || session != null) return;
         loading = true;
         final int token = ++loadToken, epoch = inputEpoch;
@@ -235,23 +268,57 @@ public final class ExcelPilotIme extends InputMethodService {
         }
         currentTiming = currentLab == null ? prepared.timing : null;
         if (currentLab == null && currentTiming == null) { status.setText("Prepared timing is invalid; review and prepare again. Nothing was sent."); setControls(true, false, false); return; }
+        runToken = PendingSpec.beginRun(this, prepared.revision);
+        if (runToken == null) {
+            status.setText("The prepared plan changed, or another run is still recorded. Nothing was sent. Review again or discard the interrupted run in the app.");
+            setControls(false, false, false); return;
+        }
+        runPackage = inputPackage;
+        resumeArmed = false;
+        final int generation = ++sessionGeneration;
+        java.util.function.Consumer<EntrySession.Progress> observer = progress -> main.post(() -> {
+            if (generation == sessionGeneration) render(progress);
+        });
         session = currentLab == null
-                ? new EntrySession(plan, currentTiming, new Bridge(), progress -> main.post(() -> render(progress)))
-                : new EntrySession(plan, currentLab, new Bridge(), progress -> main.post(() -> render(progress)));
+                ? new EntrySession(plan, currentTiming, new Bridge(), observer)
+                : new EntrySession(plan, currentLab, new Bridge(), observer);
         session.start();
         setKeepScreenOn(true);
         setControls(false, true, true);
         new Thread(session, "ExcelPilot entry").start();
     }
 
+    private boolean resumeTargetAvailable() {
+        return viewActive && !ownEditor && connection != null && inputPackage != null && inputPackage.equals(runPackage);
+    }
+
+    private void pauseForFocusChange() {
+        resumeArmed = false;
+        if (session != null) session.pause();
+        setKeepScreenOn(false);
+    }
+
     private void onPauseResume() {
         if (session == null) return;
         if (session.phase() == EntrySession.Phase.PAUSED) {
-            session.resume();
-            pause.setText("Pause");
+            if (!PendingSpec.ownsRun(this, runToken)) {
+                status.setText("This run was discarded in the app. It cannot be resumed. Inspect Excel.");
+                session.stop(); return;
+            }
+            if (!resumeTargetAvailable() || getCurrentInputConnection() == null) {
+                status.setText("Return to the same Bluetooth Keyboard app and focus its input field before resuming. Nothing was sent.");
+                return;
+            }
+            if (!resumeArmed) {
+                resumeArmed = true; pause.setText("Confirm resume");
+                status.setText("Before resuming, check the Bluetooth connection and the Excel cell and editing position. "
+                        + "This app cannot verify them. If anything changed, press Stop and recover manually. "
+                        + "Press Confirm resume only if it is safe to continue.");
+                return;
+            }
+            resumeArmed = false; pause.setText("Pause"); setKeepScreenOn(true); session.resume();
         } else {
-            session.pause();
-            pause.setText("Resume");
+            resumeArmed = false; session.pause(); pause.setText("Resume");
         }
     }
 
@@ -262,18 +329,26 @@ public final class ExcelPilotIme extends InputMethodService {
     }
 
     private void render(EntrySession.Progress progress) {
-        if (status == null) return;
+        if (status == null || destroyed || session == null || progress.phase != session.phase()) return;
         StringBuilder text = new StringBuilder(progress.message);
         text.append('\n').append(progress.charactersSent).append('/').append(progress.charactersTotal)
                 .append(" intended characters accepted by Android");
         if (currentLab != null) {
+            text.append("\nTime remaining is unpredictable in Lab Mode because timing and breaks are random.");
             text.append("\nLAB MODE: random timing (maximum 4 CPS), ").append(currentLab.typoPercent)
                     .append("% typo chance; pauses up to ").append(currentLab.maxPauseSeconds).append(" seconds.")
                     .append(currentLab.leaveSomeUncorrected ? " Some typos are intentionally uncorrected." : " Typos are attempted to be corrected.");
         } else if (currentTiming != null) {
-            text.append("\nInterval: ").append(currentTiming.intervalMs).append(" ms baseline; breaks ")
+            text.append("\nEstimated active time remaining: ").append(duration(progress.remainingMs))
+                    .append(" (approximate; excludes manual pauses and any delay already underway).")
+                    .append("\nInterval: ").append(currentTiming.intervalMs).append(" ms baseline; breaks ")
                     .append(currentTiming.breakEvery > 0 ? "on" : "off").append("; varied timing ")
                     .append(currentTiming.varied ? "on" : "off");
+        }
+        if (progress.phase == EntrySession.Phase.PAUSED) {
+            text.append("\nPaused. Return to the same Bluetooth app and confirm the Excel position before resuming.");
+            pause.setText(resumeArmed ? "Confirm resume" : "Resume");
+            setControls(false, resumeTargetAvailable(), true);
         }
         if (progressBar != null) progressBar.setProgress(progress.charactersTotal == 0 ? 0 :
                 (int)(100L * progress.charactersSent / progress.charactersTotal));
@@ -295,7 +370,7 @@ public final class ExcelPilotIme extends InputMethodService {
             setControls(false, false, false);
             session = null;
             pause.setText("Pause");
-            PendingSpec.clear(this);
+            PendingSpec.finishRun(this, runToken); runToken = null; runPackage = null;
         }
         status.setText(text);
     }
@@ -321,35 +396,41 @@ public final class ExcelPilotIme extends InputMethodService {
 
     @Override public void onStartInput(android.view.inputmethod.EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
+        if (session != null) pauseForFocusChange();
         inputEpoch++;
         connection = getCurrentInputConnection();
-        ownEditor = info != null && getPackageName().equals(info.packageName);
+        inputPackage = info == null ? null : info.packageName;
+        ownEditor = getPackageName().equals(inputPackage);
     }
 
     @Override public void onStartInputView(android.view.inputmethod.EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
-        if (session == null && !loading && start != null) {
-            boolean ready = PendingSpec.isReady(this);
+        viewActive = true;
+        if (start == null) return;
+        if (session != null) { render(session.progress()); return; }
+        if (!loading) {
+            boolean ready = PendingSpec.isReady(this) && !PendingSpec.hasRun(this);
             if (progressBar != null) progressBar.setProgress(0);
             setControls(ready && !ownEditor, false, false);
-            status.setText(defaultMessage() + (ready ? "\n\nReviewed plan ready. Select the correct Excel cell, then press Start." : ""));
+            status.setText(initialMessage(ready));
+            showPreparedEstimate();
         }
     }
 
     @Override public void onFinishInput() {
-        inputEpoch++;
-        connection = null;
+        pauseForFocusChange(); inputEpoch++;
+        connection = null; inputPackage = null;
         super.onFinishInput();
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
-        loadToken++; loading = false;
-        if (session != null) session.stop();
+        viewActive = false; loadToken++; loading = false;
+        pauseForFocusChange();
         super.onFinishInputView(finishingInput);
     }
 
     @Override public void onDestroy() {
-        loadToken++; loading = false;
+        destroyed = true; viewActive = false; loadToken++; loading = false;
         if (session != null) session.stop();
         setKeepScreenOn(false);
         connection = null;

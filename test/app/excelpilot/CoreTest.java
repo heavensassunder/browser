@@ -26,6 +26,7 @@ public final class CoreTest {
         repeatedValuesAndFinalEnter();
         probeAnswerCanChange();
         pauseAndResume();
+        pauseDuringInFlightNavigation();
         stopDoesNotClaimUndo();
         countdownHoldsEverything();
         pauseDuringCountdown();
@@ -35,6 +36,7 @@ public final class CoreTest {
         labStopDuringTypo();
         labPauseDuringBreak();
         durationTimingAndBreaks();
+        remainingEstimate();
         paceCeiling();
         keyDeliveryFailureFails();
         probeRecommendations();
@@ -389,6 +391,27 @@ public final class CoreTest {
                 "latest probe answer must replace the previous answer");
     }
 
+    private static void remainingEstimate() {
+        EntryPlan plan = simplePlan(KeyNav.REAL_KEYS);
+        for (boolean varied : new boolean[]{false, true}) {
+            TimingProfile timing = TimingProfile.forPace(plan, 2, true, varied);
+            long waits = TimingProfile.waitCount(plan);
+            check(timing.remainingMs(0, 0) == timing.estimatedMs, "initial remaining matches estimate");
+            long consumed = 0;
+            long breakBudget = (TimingProfile.codePoints(plan) / TimingProfile.BREAK_EVERY) * TimingProfile.BREAK_MS;
+            for (int i = 0; i < waits; i++) {
+                consumed += timing.intervalFor(i);
+                check(timing.remainingMs(i + 1, 0) == timing.estimatedMs - consumed, "remaining accounts for varied waits");
+            }
+            check(timing.remainingMs(waits, 0) == breakBudget, "unstarted breaks remain");
+            check(timing.remainingMs(waits, (int)TimingProfile.codePoints(plan)) == 0, "finished estimate reaches zero");
+        }
+        EntrySession normal = new EntrySession(plan, 2, new Recorder(), p -> {});
+        check(normal.progress().remainingMs > 0, "normal session has an estimate");
+        EntrySession lab = new EntrySession(plan, new LabProfile(1, 0, 0, 0), new Recorder(), p -> {});
+        check(lab.progress().remainingMs == -1, "random lab mode has no false estimate");
+    }
+
     private static void pauseAndResume() throws Exception {
         Recorder recorder = new Recorder();
         CountDownLatch firstSend = new CountDownLatch(1);
@@ -419,6 +442,41 @@ public final class CoreTest {
         check(session.phase() == EntrySession.Phase.COMPLETE, "run completes after resuming");
         check(recorder.typedTogether().equals("ItemCostPens10Paper25Total=SUM(B2:B3)"),
                 "pausing must not lose or duplicate characters");
+    }
+
+    private static void pauseDuringInFlightNavigation() throws Exception {
+        EntryPlan plan = EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("A", "B"),
+                Arrays.asList(Arrays.asList("C", "D")),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT)));
+        Recorder recorder = new Recorder();
+        CountDownLatch inKey = new CountDownLatch(1), releaseKey = new CountDownLatch(1), paused = new CountDownLatch(1);
+        EntrySession session = new EntrySession(plan, 3.5, new EntrySession.Output() {
+            public boolean type(String text) { return recorder.type(text); }
+            public boolean press(KeyNav.Key key) {
+                if (inKey.getCount() > 0) {
+                    inKey.countDown();
+                    try { if (!releaseKey.await(5, TimeUnit.SECONDS)) return false; }
+                    catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+                }
+                return recorder.press(key);
+            }
+        }, p -> {}, (int ms) -> {});
+        session.start(); Thread worker = new Thread(session); worker.start();
+        check(inKey.await(10, TimeUnit.SECONDS), "navigation begins");
+        Thread pauser = new Thread(() -> { session.pause(); paused.countDown(); }); pauser.start();
+        check(!paused.await(100, TimeUnit.MILLISECONDS), "pause waits for the in-flight key");
+        releaseKey.countDown(); check(paused.await(5, TimeUnit.SECONDS), "pause completes after key returns");
+        check(session.phase() == EntrySession.Phase.PAUSED, "focus loss pauses session");
+        int sent = recorder.typed.size(), keys = recorder.keys.size();
+        long estimate = session.progress().remainingMs;
+        Thread.sleep(100);
+        check(sent == recorder.typed.size() && keys == recorder.keys.size(), "no output while focus is lost");
+        check(session.progress().remainingMs == estimate, "paused time does not consume estimate");
+        session.resume(); worker.join(5000); pauser.join(5000);
+        check(session.phase() == EntrySession.Phase.COMPLETE, "resumed run completes");
+        check(recorder.typedTogether().equals("ABCD"), "navigation pause does not repeat characters");
+        check(recorder.keys.equals(Arrays.asList(KeyNav.Key.TAB, KeyNav.Key.ENTER, KeyNav.Key.LEFT,
+                KeyNav.Key.TAB, KeyNav.Key.ENTER)), "navigation pause does not repeat keys");
     }
 
     private static void stopDoesNotClaimUndo() throws Exception {

@@ -43,9 +43,10 @@ final class EntrySession implements Runnable {
         final int charactersSent;
         final int charactersTotal;
         final String message;
+        final long remainingMs;
 
         Progress(Phase phase, int countdownSeconds, int cellIndex, int cellTotal, String currentRef,
-                 int charactersSent, int charactersTotal, String message) {
+                 int charactersSent, int charactersTotal, String message, long remainingMs) {
             this.phase = phase;
             this.countdownSeconds = countdownSeconds;
             this.cellIndex = cellIndex;
@@ -54,6 +55,7 @@ final class EntrySession implements Runnable {
             this.charactersSent = charactersSent;
             this.charactersTotal = charactersTotal;
             this.message = message;
+            this.remainingMs = remainingMs;
         }
 
         @Override public String toString() {
@@ -74,8 +76,8 @@ final class EntrySession implements Runnable {
     private final double charactersPerSecond;
     private final TimingProfile timing;
     private final LabProfile lab;
-    private int codePointsSent;
-    private long timingWaitIndex;
+    private volatile int codePointsSent;
+    private volatile long timingWaitIndex;
 
     private volatile Phase phase = Phase.READY;
     private volatile int countdownSeconds = COUNTDOWN_SECONDS;
@@ -185,7 +187,8 @@ final class EntrySession implements Runnable {
 
     Progress progress() {
         return new Progress(phase, countdownSeconds, cellIndex, cellTotal(), currentRef,
-                charactersSent, charactersTotal(), describe());
+                charactersSent, charactersTotal(), describe(),
+                lab == null ? timing.remainingMs(timingWaitIndex, codePointsSent) : -1);
     }
 
     private String describe() {

@@ -19,6 +19,9 @@ final class TableEditor extends LinearLayout {
     private final LinearLayout grid;
     private final TextView pageLabel;
     private int firstRow, firstColumn;
+    private Runnable onChange;
+    void setOnChange(Runnable listener) { onChange = listener; }
+    private void changed() { if (onChange != null) onChange.run(); }
     TableEditor(Context context) {
         super(context); setOrientation(VERTICAL);
         TextView help = new TextView(context);
@@ -47,7 +50,7 @@ final class TableEditor extends LinearLayout {
         firstColumn = Math.min(firstColumn, pageStart(table.headings.size() - 1, COLUMN_PAGE));
     }
     TableModel model() { return table; }
-    void setModel(TableModel model) { table = model; firstRow = firstColumn = 0; render(); }
+    void setModel(TableModel model) { table = model; firstRow = firstColumn = 0; render(); changed(); }
     private void confirmRemove(String what, Runnable action) {
         new AlertDialog.Builder(getContext()).setTitle("Remove " + what + "?")
                 .setMessage("Its values will be removed from this editor.").setNegativeButton("Cancel", null)
@@ -58,7 +61,7 @@ final class TableEditor extends LinearLayout {
         button.setOnClickListener(v -> run(action)); parent.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
     }
     private void run(Runnable action) {
-        try { action.run(); } catch (IllegalArgumentException ex) { Toast.makeText(getContext(), ex.getMessage(), Toast.LENGTH_LONG).show(); }
+        try { action.run(); changed(); } catch (IllegalArgumentException ex) { Toast.makeText(getContext(), ex.getMessage(), Toast.LENGTH_LONG).show(); }
     }
     private int width() { return (int)(180 * getResources().getDisplayMetrics().density); }
     private void render() {
@@ -85,7 +88,7 @@ final class TableEditor extends LinearLayout {
                 CheckBox formula = new CheckBox(getContext()); formula.setText("fx");
                 formula.setContentDescription("Formula flag for row " + (r + 1) + ", column " + (c + 1));
                 formula.setChecked(table.formulas.get(r).get(c));
-                formula.setOnCheckedChangeListener((b, checked) -> table.formulas.get(row).set(col, checked)); cell.addView(formula);
+                formula.setOnCheckedChangeListener((b, checked) -> { table.formulas.get(row).set(col, checked); changed(); }); cell.addView(formula);
                 line.addView(cell, new LinearLayout.LayoutParams(width(), -2));
             }
             grid.addView(line);
@@ -99,7 +102,7 @@ final class TableEditor extends LinearLayout {
     private TextWatcher watcher(Change change) {
         return new TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) { change.accept(s.toString()); }
+            public void onTextChanged(CharSequence s, int start, int before, int count) { change.accept(s.toString()); changed(); }
             public void afterTextChanged(Editable s) {}
         };
     }

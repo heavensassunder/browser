@@ -14,19 +14,21 @@ import java.util.List;
 
 /** Private, temporary hand-off. Atomic file avoids keeping a large plan in preferences. */
 final class PendingSpec {
-    private static final String STORE = "excelpilot", KEY = "reviewedPlan", FILE = "reviewed-plan.json";
+    private static final String STORE = "excelpilot", KEY = "reviewedPlan", FILE = "reviewed-plan.json", RUN = "activeRun", REV = "planRevision";
     private static final int MAX_BYTES = 16 * 1024 * 1024;
     private PendingSpec() {}
     static final class Prepared {
-        final EntryPlan plan; final TimingProfile timing; final LabProfile lab;
-        Prepared(EntryPlan plan, TimingProfile timing, LabProfile lab) { this.plan = plan; this.timing = timing; this.lab = lab; }
+        final EntryPlan plan; final TimingProfile timing; final LabProfile lab; final String revision;
+        Prepared(EntryPlan plan, TimingProfile timing, LabProfile lab, String revision) { this.plan = plan; this.timing = timing; this.lab = lab; this.revision = revision; }
     }
     private static AtomicFile file(Context context) { return new AtomicFile(new File(context.getFilesDir(), FILE)); }
-    static boolean save(Context context, EntryPlan plan, TimingProfile timing, LabProfile lab) {
-        if (timing == null) return false;
+    static synchronized boolean save(Context context, EntryPlan plan, TimingProfile timing, LabProfile lab) {
+        if (timing == null || hasRun(context)) return false;
         AtomicFile target = file(context); FileOutputStream output = null;
         try {
             JSONObject object = new JSONObject();
+            String revision = java.util.UUID.randomUUID().toString();
+            object.put("planRevision", revision);
             object.put("sheet", plan.sheetName()); object.put("start", plan.startRef());
             object.put("intervalMs", timing.intervalMs); object.put("breaks", timing.breakEvery > 0); object.put("varied", timing.varied);
             object.put("labMode", lab != null);
@@ -45,8 +47,7 @@ final class PendingSpec {
             byte[] data = object.toString().getBytes(StandardCharsets.UTF_8);
             if (data.length > MAX_BYTES) return false;
             output = target.startWrite(); output.write(data); target.finishWrite(output); output = null;
-            context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().remove(KEY).apply();
-            return true;
+            return context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().remove(KEY).putString(REV, revision).commit();
         } catch (Exception failure) { if (output != null) target.failWrite(output); return false; }
     }
     static boolean isReady(Context context) {
@@ -54,9 +55,22 @@ final class PendingSpec {
         return base.isFile() || new File(base.getPath() + ".bak").isFile()
                 || context.getSharedPreferences(STORE, Context.MODE_PRIVATE).contains(KEY);
     }
-    static void clear(Context context) {
+    static synchronized boolean hasRun(Context context) {
+        return context.getSharedPreferences(STORE, Context.MODE_PRIVATE).contains(RUN);
+    }
+    static synchronized String beginRun(Context context, String revision) {
+        android.content.SharedPreferences prefs = context.getSharedPreferences(STORE, Context.MODE_PRIVATE);
+        if (prefs.contains(RUN) || !prefs.getString(REV, "").equals(revision)) return null;
+        String token = java.util.UUID.randomUUID().toString();
+        return prefs.edit().putString(RUN, token).commit() ? token : null;
+    }
+    static synchronized boolean ownsRun(Context context, String token) {
+        return token != null && token.equals(context.getSharedPreferences(STORE, Context.MODE_PRIVATE).getString(RUN, null));
+    }
+    static synchronized void finishRun(Context context, String token) { if (ownsRun(context, token)) clear(context); }
+    static synchronized void clear(Context context) {
         file(context).delete();
-        context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().remove(KEY).commit();
+        context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().remove(KEY).remove(REV).remove(RUN).commit();
     }
     private static JSONObject readObject(Context context) throws Exception {
         AtomicFile source = file(context);
@@ -75,7 +89,7 @@ final class PendingSpec {
         }
         return new JSONObject(bytes.toString("UTF-8"));
     }
-    static Prepared read(Context context) {
+    static synchronized Prepared read(Context context) {
         try {
             JSONObject object = readObject(context);
             if (object == null) return null;
@@ -107,7 +121,7 @@ final class PendingSpec {
             TimingProfile timing = object.has("intervalMs")
                     ? TimingProfile.fromStored(plan, object.getInt("intervalMs"), object.optBoolean("breaks", false), object.optBoolean("varied", false))
                     : TimingProfile.forPace(plan, object.optDouble("pace", EntrySession.DEFAULT_CPS), false);
-            return new Prepared(plan, timing, lab);
+            return new Prepared(plan, timing, lab, object.optString("planRevision", ""));
         } catch (Exception invalid) { return null; }
     }
 }

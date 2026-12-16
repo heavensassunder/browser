@@ -48,6 +48,9 @@ public final class MainActivity extends Activity {
     private PdfImport pdfImport;
     private ScrollView workspaceScroll;
     private String workspaceSnapshot;
+    private boolean workspaceActive, autosaveEnabled = true, autosaveWarned;
+    private final android.os.Handler autosaveHandler = new android.os.Handler(android.os.Looper.getMainLooper());
+    private final Runnable autosaveTask = this::saveWorkingCopy;
     private GeminiUi gemini;
     private TableEditor editor;
     private EditText currentSheet, currentStart, currentPace, currentHours;
@@ -59,13 +62,28 @@ public final class MainActivity extends Activity {
         loadProbe();
         gemini = new GeminiUi(this);
         showPlanScreen();
-        if (savedInstanceState != null) {
+        if (WorkspaceStore.exists(this)) {
+            try { loadWorkspace(new JSONObject(WorkspaceStore.read(this))); }
+            catch (Exception problem) {
+                autosaveEnabled = false;
+                new AlertDialog.Builder(this).setTitle("Could not restore the automatic working copy")
+                        .setMessage("The previous working copy was left untouched. Open a named draft if you have one. Automatic saving is disabled for this session to avoid overwriting it.")
+                        .setPositiveButton("OK", null).show();
+            }
+        } else if (savedInstanceState != null) {
             String draft = savedInstanceState.getString("workspace");
             if (draft != null) try { loadWorkspace(new JSONObject(draft)); } catch (Exception ignored) { }
         }
     }
 
+    @Override protected void onPause() {
+        autosaveHandler.removeCallbacks(autosaveTask);
+        if (workspaceActive) saveWorkingCopy();
+        super.onPause();
+    }
+
     @Override protected void onDestroy() {
+        autosaveHandler.removeCallbacks(autosaveTask);
         if (gemini != null) gemini.cancel();
         if (pdfImport != null) pdfImport.cancel();
         super.onDestroy();
@@ -372,6 +390,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showPlanScreen() {
+        workspaceActive = true;
         ScrollView scroll = new ScrollView(this);
         workspaceScroll = scroll;
         LinearLayout form = new LinearLayout(this);
@@ -418,6 +437,7 @@ public final class MainActivity extends Activity {
         labMode.setOnCheckedChangeListener((button, checked) -> {
             labControls.setVisibility(checked ? View.VISIBLE : View.GONE);
             accurateControls.setVisibility(checked ? View.GONE : View.VISIBLE);
+            scheduleAutosave();
         });
         Button templates = new Button(this); templates.setText("Choose a starter template"); form.addView(templates);
         templates.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Starter templates")
@@ -431,6 +451,9 @@ public final class MainActivity extends Activity {
                 }).show());
         Button save = new Button(this); save.setText("Save draft"); form.addView(save);
         save.setOnClickListener(v -> saveDraft());
+        TextView saveInfo = new TextView(this);
+        saveInfo.setText("Your current working copy is saved automatically on this device. Named drafts are kept separately until you replace or delete them. Save named drafts for important work.");
+        form.addView(saveInfo);
         Button drafts = new Button(this); drafts.setText("Open or delete drafts"); form.addView(drafts);
         drafts.setOnClickListener(v -> openDrafts());
         Button upload = new Button(this); upload.setText("Import Excel file (.xlsx)"); form.addView(upload);
@@ -447,7 +470,11 @@ public final class MainActivity extends Activity {
         keys.setOnClickListener(v -> gemini.settings());
         Button review = new Button(this); review.setText("Review plan"); form.addView(review);
         Button discard = new Button(this); discard.setText("Delete prepared plan");
-        discard.setOnClickListener(v -> { PendingSpec.clear(this); Toast.makeText(this, "Prepared plan deleted.", Toast.LENGTH_SHORT).show(); }); form.addView(discard);
+        discard.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Discard prepared or interrupted run?")
+                .setMessage("This removes the prepared plan and invalidates any paused keyboard session. It does not undo anything already sent to Excel. Your saved drafts and working copy are kept.")
+                .setNegativeButton("Cancel", null).setPositiveButton("Discard", (d, w) -> {
+                    PendingSpec.clear(this); Toast.makeText(this, "Prepared plan discarded. Check Excel before starting a new plan.", Toast.LENGTH_LONG).show();
+                }).show()); form.addView(discard);
         Button history = new Button(this); history.setText("Run history"); form.addView(history);
         history.setOnClickListener(v -> {
             String log = SessionLog.read(this);
@@ -466,6 +493,7 @@ public final class MainActivity extends Activity {
         scroll.addView(form); setContentView(scroll);
         review.setOnClickListener(v -> {
             try {
+                if (PendingSpec.hasRun(this)) throw new IllegalArgumentException("A keyboard run is still active or was interrupted. Return to the Bluetooth app to resume or stop it. If the keyboard process ended, check Excel and use Delete prepared plan before preparing a new run.");
                 if (probe.outcomeFor(NavigationProbe.Signal.KEY_ENTER) != NavigationProbe.Outcome.MOVED)
                     throw new IllegalArgumentException("Record a successful Enter key test in Navigation & keyboard settings first.");
                 EntryPlan plan = editor.model().build(sheet.getText().toString(), startCell.getText().toString(), sequenceVerified());
@@ -519,6 +547,17 @@ public final class MainActivity extends Activity {
             try { loadWorkspace(new JSONObject(workspaceSnapshot)); } catch (Exception ignored) { }
             workspaceSnapshot = null;
         }
+        editor.setOnChange(this::scheduleAutosave);
+        android.text.TextWatcher watcher = new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) { scheduleAutosave(); }
+            public void afterTextChanged(android.text.Editable s) {}
+        };
+        sheet.addTextChangedListener(watcher); startCell.addTextChangedListener(watcher);
+        pace.addTextChangedListener(watcher); hours.addTextChangedListener(watcher);
+        breaks.setOnCheckedChangeListener((b, checked) -> scheduleAutosave());
+        varied.setOnCheckedChangeListener((b, checked) -> scheduleAutosave());
+        leaveTypos.setOnCheckedChangeListener((b, checked) -> scheduleAutosave());
     }
 
     private void showPlanReview(EntryPlan plan, String intro, TimingProfile timing, LabProfile lab) {
@@ -554,7 +593,7 @@ public final class MainActivity extends Activity {
                                 if (isDestroyed()) return;
                                 busy.dismiss();
                                 Toast.makeText(this, saved ? "Prepared. Focus the Bluetooth Keyboard field and Excel starting cell, then press Start."
-                                        : "Could not save the plan; nothing new was prepared.", Toast.LENGTH_LONG).show();
+                                        : "Could not save. Stop the keyboard run, or discard an interrupted run first; nothing new was prepared.", Toast.LENGTH_LONG).show();
                             });
                         }, "Save reviewed plan").start();
                     }).show();
@@ -722,7 +761,25 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void scheduleAutosave() {
+        if (!workspaceActive || !autosaveEnabled) return;
+        autosaveHandler.removeCallbacks(autosaveTask);
+        autosaveHandler.postDelayed(autosaveTask, 5000);
+    }
+
+    private void saveWorkingCopy() {
+        if (!workspaceActive || !autosaveEnabled || editor == null || currentSheet == null) return;
+        try {
+            if (WorkspaceStore.save(this, snapshotWorkspace().toString())) { autosaveWarned = false; return; }
+        } catch (Exception ignored) { }
+        if (!autosaveWarned) {
+            autosaveWarned = true;
+            Toast.makeText(this, "Could not auto-save the working copy. Save a named draft and check storage.", Toast.LENGTH_LONG).show();
+        }
+    }
+
     private void rememberWorkspace() {
+        saveWorkingCopy(); workspaceActive = false;
         try { workspaceSnapshot = snapshotWorkspace().toString(); }
         catch (Exception ignored) { workspaceSnapshot = null; }
     }
@@ -823,7 +880,7 @@ public final class MainActivity extends Activity {
         SeekBar slider = new SeekBar(this); slider.setMax(max); slider.setProgress(initial); parent.addView(slider);
         display.setText(label + ": " + initial + suffix);
         slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            public void onProgressChanged(SeekBar view, int value, boolean fromUser) { display.setText(label + ": " + value + suffix); }
+            public void onProgressChanged(SeekBar view, int value, boolean fromUser) { display.setText(label + ": " + value + suffix); if (fromUser) scheduleAutosave(); }
             public void onStartTrackingTouch(SeekBar view) {}
             public void onStopTrackingTouch(SeekBar view) {}
         });

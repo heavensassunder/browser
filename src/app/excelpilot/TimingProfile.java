@@ -21,6 +21,16 @@ final class TimingProfile {
         if ((index | 1L) >= waitCount) return intervalMs; // final unpaired wait stays neutral
         return intervalMs + ((index & 1) == 0 ? variation : -variation);
     }
+    /** Remaining active delays, excluding a delay or break already underway and manual pauses. */
+    long remainingMs(long waitsStarted, int codePointsSent) {
+        long started = Math.max(0, Math.min(waitCount, waitsStarted));
+        long used = started * intervalMs;
+        int variation = varied ? Math.min(intervalMs / 5, intervalMs - 286) : 0;
+        // Alternating variation cancels in pairs; the last unpaired wait is neutral.
+        if ((started & 1L) != 0 && started < waitCount) used += variation;
+        long remainingBreaks = breakEvery > 0 ? Math.max(0, (estimatedMs - waitCount * intervalMs) / breakMs - codePointsSent / breakEvery) : 0;
+        return Math.max(0, waitCount * intervalMs - used) + remainingBreaks * breakMs;
+    }
     static TimingProfile fromStored(EntryPlan plan, int intervalMs, boolean breaks) {
         return fromStored(plan, intervalMs, breaks, false);
     }

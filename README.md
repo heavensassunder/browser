@@ -177,8 +177,11 @@ exists because that question can only be answered on your tablet.
    the template is inserted. Update it if the start cell or rows change, and review every formula.
 3. Use **Save draft** to save a named, possibly incomplete table on this device. Open, replace or
    delete drafts from the workspace. Drafts contain spreadsheet contents in app-private storage;
-   they are not encrypted by ExcelPilot and are not included in app backup. Uninstalling deletes
-   them. Save your work before navigating away. Prepared plans and run logs are separate from drafts.
+   they are not encrypted by ExcelPilot and are not included in app backup. Uninstalling or
+   clearing app storage deletes them. The current working copy is also auto-saved separately after
+   edits and when leaving the app; named drafts are never changed by auto-save. Storage errors,
+   size limits or sudden process death can prevent the latest changes from being saved, so save
+   important work as named drafts. Prepared plans and run logs are separate from drafts.
 4. Choose 1 to 3.5 characters per second, or enter an optional target duration in hours
    (up to 12). Duration distributes waits over the plan and overrides the pace field; a target
    that would exceed 3.5 CPS is rejected. Optional varied timing alternates slower and faster
@@ -188,14 +191,18 @@ exists because that question can only be answered on your tablet.
    delays are extra. Confirmation stores the plan privately; it sends nothing yet.
 5. Select the named sheet and starting cell in Excel. Focus the Bluetooth Keyboard app's
    field, switch to ExcelPilot, and press **Start**. There is a countdown and a progress dashboard.
-   Pause, resume or stop from the keyboard; stopping cannot undo already-entered data. The keyboard
-   requests that the screen stay on while it is visible, but long runs are not guaranteed: screen
-   locking, hiding the keyboard, Android battery restrictions, Bluetooth disconnects or process
-   termination may stop them. Keep the tablet powered, keyboard visible and connection active.
+   The keyboard shows estimated active time before starting and approximate time remaining during
+   accurate entry (excluding manual pauses and an in-progress delay). Lab Mode is unpredictable.
+   Hiding the keyboard or changing focus pauses a live session. Return to the same Bluetooth app,
+   check the connection and Excel's current cell and editing position, then press **Resume** and
+   **Confirm resume**. The app cannot verify that position. Stopping cannot undo entered data.
+   Android may kill the keyboard process, or a connection/key event may fail; those runs cannot be
+   safely resumed. Keep the tablet powered and the connection active.
 6. Verify the result in Excel. Android accepting events does not prove Excel received them,
    and ExcelPilot does not calculate or verify formulas. After interruption, the dashboard shows
-   the last cell in progress, not a verified restart point. Inspect Excel and prepare a new plan;
-   ExcelPilot never automatically replays uncertain cells.
+   the last cell in progress, not a verified restart point. If the keyboard process is killed,
+   inspect Excel, use **Delete prepared plan** to discard the interrupted run, and prepare a new
+   plan from a manually chosen point. ExcelPilot never automatically replays uncertain cells.
 
 Long-duration runs are best-effort estimates, not scheduled background jobs or guarantees of
 completion at an exact time. The app cannot verify Excel during a run. If interrupted, inspect
@@ -239,7 +246,7 @@ cells, 2,000 characters per cell and 2 million characters total. Workbooks are l
 compressed ZIP stream, 512 MiB expanded, 20,000 ZIP entries, and 32 MiB per selected XML part; shared
 strings are limited to 200,000. Large files can still exceed the tablet’s available memory. Only one
 worksheet is loaded per plan. Named drafts have an 8-million-character serialized size limit;
-large workspaces are not automatically restored after activity recreation, so save a draft.
+the automatic working copy is limited to 32 MiB and may be slow for large tables.
 Gemini generation has separate smaller limits. Encrypted workbooks,
 old `.xls` files, Excel error cells, shared/array formulas and formulas in the heading row are
 not supported. Ordinary formula text is imported explicitly as a formula; formulas retain their
