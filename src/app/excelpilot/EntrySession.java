@@ -72,6 +72,9 @@ final class EntrySession implements Runnable {
     private final Consumer<Progress> observer;
     private final Delay delay;
     private final double charactersPerSecond;
+    private final TimingProfile timing;
+    private int codePointsSent;
+    private long timingWaitIndex;
 
     private volatile Phase phase = Phase.READY;
     private volatile int countdownSeconds = COUNTDOWN_SECONDS;
@@ -82,6 +85,7 @@ final class EntrySession implements Runnable {
     private volatile String currentRef = "";
     private volatile String lastError = "";
     private volatile boolean started;
+    private volatile boolean automaticBreak;
 
     private final List<KeyNav.Key> pressedKeys = new ArrayList<>();
     private final List<String> sentCells = new ArrayList<>();
@@ -111,6 +115,18 @@ final class EntrySession implements Runnable {
         this.observer = observer;
         this.delay = delay;
         this.charactersPerSecond = charactersPerSecond;
+        this.timing = TimingProfile.forPace(plan, charactersPerSecond, false);
+    }
+
+    EntrySession(EntryPlan plan, TimingProfile timing, Output output, Consumer<Progress> observer) {
+        this(plan, timing, output, observer, Thread::sleep);
+    }
+
+    EntrySession(EntryPlan plan, TimingProfile timing, Output output, Consumer<Progress> observer, Delay delay) {
+        if (plan == null || timing == null || output == null || observer == null || delay == null)
+            throw new IllegalArgumentException("Missing session configuration.");
+        this.plan = plan; this.timing = timing; this.output = output; this.observer = observer; this.delay = delay;
+        this.charactersPerSecond = 1000.0 / timing.intervalMs;
     }
 
     double charactersPerSecond() { return charactersPerSecond; }
@@ -129,7 +145,11 @@ final class EntrySession implements Runnable {
      */
     int effectiveDelayMs() {
         double fastestAllowed = 1000.0 / MAX_CPS;
-        return Math.max((int) Math.ceil(fastestAllowed), characterDelayMs());
+        return Math.max((int) Math.ceil(fastestAllowed), timing.intervalMs);
+    }
+
+    private int nextDelayMs() {
+        return timing.intervalFor(timingWaitIndex++);
     }
 
     Phase phase() { return phase; }
@@ -159,7 +179,7 @@ final class EntrySession implements Runnable {
         switch (phase) {
             case READY: return "Ready. Nothing has been sent yet.";
             case COUNTDOWN: return "Starting in " + countdownSeconds + "\u2026 focus Excel now.";
-            case TYPING: return "Entering " + currentRef + " (" + (cellIndex + 1) + " of " + cellTotal() + ")";
+            case TYPING: return (automaticBreak ? "Timing break at " : "Entering ") + currentRef + " (" + (cellIndex + 1) + " of " + cellTotal() + ")";
             case PAUSED: return "Paused at " + currentRef + ". Resume or stop.";
             case STOPPED: return "Stopped. " + cellsAttempted + " of " + cellTotal()
                     + " cells were attempted. Previously sent input is not undone; check Excel.";
@@ -285,7 +305,7 @@ final class EntrySession implements Runnable {
             String value = cell.typed();
             for (int c = 0; c < value.length();) {
                 if (!awaitTyping()) return;
-                if (c > 0 && !sleepPausable(effectiveDelayMs())) return;
+                if (c > 0 && !sleepPausable(nextDelayMs())) return;
                 say(cell);
                 int width = Character.charCount(value.codePointAt(c));
                 if (!sendText(value.substring(c, c + width))) {
@@ -296,7 +316,15 @@ final class EntrySession implements Runnable {
                 }
                 charactersSent += width;
                 c += width;
+                codePointsSent++;
                 publish();
+                if (timing.breakEvery > 0 && codePointsSent % timing.breakEvery == 0) {
+                    automaticBreak = true;
+                    publish();
+                    if (!sleepPausable(timing.breakMs)) return;
+                    automaticBreak = false;
+                    publish();
+                }
             }
             sentCells.add(value);
             publish();
@@ -305,7 +333,7 @@ final class EntrySession implements Runnable {
                 for (EntryPlan.Move move : gaps.get(i)) {
                     for (int press = 0; press < move.times; press++) {
                         if (!awaitTyping()) return;
-                        if (!sleepPausable(effectiveDelayMs())) return;
+                        if (!sleepPausable(nextDelayMs())) return;
                         if (!sendKey(move.key)) {
                             if (phase == Phase.STOPPED) return;
                             lastError = "The " + move.key.label() + " key could not be delivered after "
@@ -321,7 +349,7 @@ final class EntrySession implements Runnable {
             }
         }
         // Commit the final cell as well; typing alone can leave Excel in edit mode.
-        if (!awaitTyping() || !sleepPausable(effectiveDelayMs())) return;
+        if (!awaitTyping() || !sleepPausable(nextDelayMs())) return;
         if (!sendKey(KeyNav.Key.ENTER)) {
             if (phase == Phase.STOPPED) return;
             lastError = "The final Enter key was rejected; check the last cell in Excel.";

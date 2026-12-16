@@ -29,6 +29,13 @@ public final class JsonTest {
         reject("{\"headings\":[\"H\",\"B\"],\"rows\":[[{\"kind\":\"TEXT\",\"value\":\"x\"}]]}");
         reject("{\"headings\":[\"H\"],\"rows\":[[{\"kind\":\"TEXT\",\"value\":3}]]}");
         reject("not json");
+        reject("{\"headings\":[\"H\"],\"rows\":[]}");
+        reject("{\"headings\":[\"H\"],\"rows\":[[\"=1+2\"]]}");
+        TableModel flexible = GeminiClient.parseResponse(response("```json\n{\"headings\":[\"Item\",\"Count\"],\"rows\":[[\"Pen\",3]]}\n```"));
+        check(flexible.values.get(0).get(0).equals("Pen") && flexible.values.get(0).get(1).equals("3"), "fenced plain-cell response supported");
+        check(!flexible.formulas.get(0).get(1), "plain values are never promoted to formulas");
+        JSONObject request = GeminiClient.requestBody("test", "instruction");
+        check(!request.getJSONObject("generationConfig").has("responseMimeType"), "request remains compatible with Keyloom's endpoint format");
         JSONObject truncated = new JSONObject(response(saved.toString()));
         truncated.getJSONArray("candidates").getJSONObject(0).put("finishReason", "MAX_TOKENS");
         try { GeminiClient.parseResponse(truncated.toString()); throw new AssertionError("Truncated AI response accepted"); }

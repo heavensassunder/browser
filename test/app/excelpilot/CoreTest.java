@@ -28,6 +28,7 @@ public final class CoreTest {
         stopDoesNotClaimUndo();
         countdownHoldsEverything();
         pauseDuringCountdown();
+        durationTimingAndBreaks();
         paceCeiling();
         keyDeliveryFailureFails();
         probeRecommendations();
@@ -479,6 +480,31 @@ public final class CoreTest {
         check(sawCountdown, "progress must report the countdown");
         runner.join(TimeUnit.SECONDS.toMillis(60));
         check(session.phase() == EntrySession.Phase.COMPLETE, "completes after the countdown");
+    }
+
+    private static void durationTimingAndBreaks() {
+        StringBuilder text = new StringBuilder(); for (int i = 0; i < 40; i++) text.append('x');
+        EntryPlan plan = EntryPlan.build("S", "A1", KeyNav.SINGLE_COLUMN, Arrays.asList("H"),
+                Arrays.asList(Arrays.asList(text.toString())), Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT)));
+        TimingProfile one = TimingProfile.forDuration(plan, 1, true, true);
+        TimingProfile two = TimingProfile.forDuration(plan, 2, false);
+        TimingProfile three = TimingProfile.forDuration(plan, 3, true);
+        check(one.estimatedMs >= 3600000 && one.estimatedMs < 3600000 + TimingProfile.waitCount(plan), "one hour estimate");
+        check(two.estimatedMs >= 7200000 && three.estimatedMs >= 10800000, "two and three hour estimates");
+        check(one.intervalMs >= 286 && one.breakEvery == 40 && one.breakMs == 3000 && one.varied, "ceiling and optional breaks");
+        check(one.intervalFor(0) > one.intervalMs && one.intervalFor(1) < one.intervalMs, "optional timing alternates around baseline");
+        for (long i = 0; i < TimingProfile.waitCount(plan); i++) check(one.intervalFor(i) >= 286, "varied timing respects hard ceiling");
+        reject(() -> TimingProfile.forDuration(plan, 0.00001, false), "unrealistic short duration rejected");
+        reject(() -> TimingProfile.forDuration(plan, Double.NaN, false), "NaN duration rejected");
+        reject(() -> TimingProfile.forDuration(plan, 13, false), "duration capped");
+        reject(() -> TimingProfile.fromStored(plan, 100, false), "persisted timing cannot exceed ceiling");
+        long[] waited = {0}; Recorder recorder = new Recorder();
+        EntrySession session = new EntrySession(plan, one, recorder, p -> {}, (int ms) -> waited[0] += ms);
+        session.start(); session.run();
+        check(session.phase() == EntrySession.Phase.COMPLETE, "timed session completes");
+        check(waited[0] == one.estimatedMs, "actual timed waits match the estimate");
+        check(recorder.typedTogether().equals("H" + text), "breaks never alter or skip text");
+        check(recorder.keys.equals(Arrays.asList(KeyNav.Key.ENTER, KeyNav.Key.ENTER)), "breaks add no navigation or deletion keys");
     }
 
     private static void paceCeiling() {

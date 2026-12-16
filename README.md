@@ -176,15 +176,27 @@ exists because that question can only be answered on your tablet.
    delete drafts from the workspace. Drafts contain spreadsheet contents in app-private storage;
    they are not encrypted by ExcelPilot and are not included in app backup. Uninstalling deletes
    them. Save your work before navigating away. Prepared plans and run logs are separate from drafts.
-4. Choose 1 to 3.5 characters per second. Review the exact planned cells and key actions,
-   then confirm. Confirmation stores the plan privately; it sends nothing yet.
+4. Choose 1 to 3.5 characters per second, or enter an optional target duration in hours
+   (up to 12). Duration distributes waits over the plan and overrides the pace field; a target
+   that would exceed 3.5 CPS is rejected. Optional varied timing alternates slower and faster
+   waits without exceeding the ceiling. Optional breaks add 3 seconds after every 40 characters.
+   Neither option inserts typos, backspaces or changes values. The preview shows estimated active
+   time and key actions before confirmation; the countdown, manual pauses and device/connection
+   delays are extra. Confirmation stores the plan privately; it sends nothing yet.
 5. Select the named sheet and starting cell in Excel. Focus the Bluetooth Keyboard app's
    field, switch to ExcelPilot, and press **Start**. There is a countdown and a progress dashboard.
-   Pause, resume or stop from the keyboard; stopping cannot undo already-entered data.
+   Pause, resume or stop from the keyboard; stopping cannot undo already-entered data. The keyboard
+   requests that the screen stay on while it is visible, but long runs are not guaranteed: screen
+   locking, hiding the keyboard, Android battery restrictions, Bluetooth disconnects or process
+   termination may stop them. Keep the tablet powered, keyboard visible and connection active.
 6. Verify the result in Excel. Android accepting events does not prove Excel received them,
    and ExcelPilot does not calculate or verify formulas. After interruption, the dashboard shows
    the last cell in progress, not a verified restart point. Inspect Excel and prepare a new plan;
    ExcelPilot never automatically replays uncertain cells.
+
+Long-duration runs are best-effort estimates, not scheduled background jobs or guarantees of
+completion at an exact time. The app cannot verify Excel during a run. If interrupted, inspect
+Excel before preparing a new plan; there is no automatic replay or undo.
 
 The prepared plan is removed on completion, failure, or stop, or via **Delete prepared plan**.
 It can remain after abrupt termination until explicitly deleted. **Run history** stores only
@@ -199,10 +211,14 @@ slots are encrypted with a device-local Android Keystore key; saved keys are nev
 You can delete each slot. This is separate from Keyloom's keys: ExcelPilot does not access another
 app's storage. The app makes no automatic retries or key changes to bypass rate limits.
 
-Choose **Draft table with Gemini**, type a request and explicitly press **Send request**. Only
+Choose **Draft table with Gemini**, type a request and explicitly press **Send request**. Wait for
+the result, choose **Use draft**, and the editor will scroll to the generated table. Only
 that request text is sent to Google's Gemini API; the existing table is not sent automatically.
 Do not include confidential information unless you intend to send it. Google's terms, quota and
-potential charges apply. You may cancel a request. Gemini produces structured table data, **not
+potential charges apply. You may cancel a request. Requests use the same basic HTTPS format as Keyloom, and can accept
+JSON in a code fence or simple scalar cells. Unmarked `=` values are rejected, not silently
+converted to formulas. Network, API access, quota and validation problems are reported separately
+when possible. Gemini produces structured table data, **not
 executable code**; the app validates the result, asks before replacing your table and always
 requires a separate plan review, confirmation and keyboard Start. Check every cell and formula:
 AI can be wrong. ExcelPilot does not calculate formulas or verify Excel's response.

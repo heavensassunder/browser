@@ -29,7 +29,7 @@ public final class ExcelPilotIme extends InputMethodService {
     private TextView status;
     private LinearLayout probeRow;
     private ProgressBar progressBar;
-    private double currentPace;
+    private TimingProfile currentTiming;
     private Button start;
     private Button pause;
     private Button stop;
@@ -118,6 +118,12 @@ public final class ExcelPilotIme extends InputMethodService {
         stop.setEnabled(stopEnabled);
     }
 
+    private void setKeepScreenOn(boolean enabled) {
+        if (getWindow() == null || getWindow().getWindow() == null) return;
+        if (enabled) getWindow().getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        else getWindow().getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+    }
+
     // ------------------------------------------------------------------ probe
 
     /**
@@ -180,10 +186,12 @@ public final class ExcelPilotIme extends InputMethodService {
             status.setText("Multi-column row transition is not confirmed. Nothing was sent; verify it in the app settings.");
             return;
         }
-        currentPace = PendingSpec.pace(this);
-        session = new EntrySession(plan, currentPace, new Bridge(),
+        currentTiming = PendingSpec.timing(this, plan);
+        if (currentTiming == null) { status.setText("Prepared timing is invalid; review and prepare the plan again. Nothing was sent."); return; }
+        session = new EntrySession(plan, currentTiming, new Bridge(),
                 progress -> main.post(() -> render(progress)));
         session.start();
+        setKeepScreenOn(true);
         setControls(false, true, true);
         new Thread(session, "ExcelPilot entry").start();
     }
@@ -209,7 +217,9 @@ public final class ExcelPilotIme extends InputMethodService {
         if (status == null) return;
         StringBuilder text = new StringBuilder(progress.message);
         text.append('\n').append(progress.charactersSent).append('/').append(progress.charactersTotal)
-                .append(" characters accepted by Android\nPace: ").append(currentPace).append(" characters/second");
+                .append(" characters accepted by Android\nInterval: ").append(currentTiming == null ? 0 : currentTiming.intervalMs)
+                .append(" ms baseline; breaks ").append(currentTiming != null && currentTiming.breakEvery > 0 ? "on" : "off")
+                .append("; varied timing ").append(currentTiming != null && currentTiming.varied ? "on" : "off");
         if (progressBar != null) progressBar.setProgress(progress.charactersTotal == 0 ? 0 :
                 (int)(100L * progress.charactersSent / progress.charactersTotal));
         boolean finished = progress.phase == EntrySession.Phase.COMPLETE
@@ -222,6 +232,7 @@ public final class ExcelPilotIme extends InputMethodService {
                 text.append("\nInspect Excel, including the current cell. Choose your own restart point and prepare a new plan; automatic resume could duplicate or overwrite values.");
             }
             SessionLog.record(this, progress);
+            setKeepScreenOn(false);
             setControls(false, false, false);
             session = null;
             pause.setText("Pause");
@@ -277,6 +288,7 @@ public final class ExcelPilotIme extends InputMethodService {
 
     @Override public void onDestroy() {
         if (session != null) session.stop();
+        setKeepScreenOn(false);
         connection = null;
         super.onDestroy();
     }

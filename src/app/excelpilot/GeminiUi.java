@@ -97,8 +97,11 @@ final class GeminiUi {
                     active = null;
                     waiting.dismiss();
                     // Network and parsing errors must never expose a key, prompt or response body.
-                    String message = failure instanceof GeminiClient.Failure ? failure.getMessage()
-                            : "Could not create a valid table. Check the connection, key and model, then try a smaller request.";
+                    String message;
+                    if (failure instanceof GeminiClient.Failure) message = failure.getMessage();
+                    else if (failure instanceof java.net.SocketTimeoutException) message = "Gemini took too long to respond. Check the connection and try a smaller request.";
+                    else if (failure instanceof java.io.IOException) message = "Could not reach Gemini. Check your internet connection and try again.";
+                    else message = "Could not open the selected key or read the response. Check key settings and try a smaller request.";
                     new AlertDialog.Builder(activity).setTitle("Gemini request failed").setMessage(message).setPositiveButton("OK", null).show();
                 });
             }

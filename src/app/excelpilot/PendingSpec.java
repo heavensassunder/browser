@@ -13,12 +13,14 @@ final class PendingSpec {
     private static final String KEY = "reviewedPlan";
     private PendingSpec() {}
 
-    static boolean save(Context context, EntryPlan plan, double pace) {
-        if (!(pace >= EntrySession.MIN_CPS && pace <= EntrySession.MAX_CPS)) return false;
+    static boolean save(Context context, EntryPlan plan, TimingProfile timing) {
+        if (timing == null) return false;
         try {
             JSONObject object = new JSONObject();
             object.put("sheet", plan.sheetName()); object.put("start", plan.startRef());
-            object.put("pace", pace);
+            object.put("intervalMs", timing.intervalMs);
+            object.put("breaks", timing.breakEvery > 0);
+            object.put("varied", timing.varied);
             JSONArray headings = new JSONArray();
             for (String heading : plan.headings()) headings.put(heading);
             object.put("headings", headings);
@@ -36,12 +38,13 @@ final class PendingSpec {
     }
     static boolean isReady(Context context) { return load(context) != null; }
     static void clear(Context context) { context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().remove(KEY).commit(); }
-    static double pace(Context context) {
+    static TimingProfile timing(Context context, EntryPlan plan) {
         try {
             String data = context.getSharedPreferences(STORE, Context.MODE_PRIVATE).getString(KEY, "{}");
-            double pace = new JSONObject(data).optDouble("pace", EntrySession.DEFAULT_CPS);
-            return pace >= EntrySession.MIN_CPS && pace <= EntrySession.MAX_CPS ? pace : EntrySession.DEFAULT_CPS;
-        } catch (Exception e) { return EntrySession.DEFAULT_CPS; }
+            JSONObject object = new JSONObject(data);
+            if (object.has("intervalMs")) return TimingProfile.fromStored(plan, object.getInt("intervalMs"), object.optBoolean("breaks", false), object.optBoolean("varied", false));
+            return TimingProfile.forPace(plan, object.optDouble("pace", EntrySession.DEFAULT_CPS), false);
+        } catch (Exception e) { return null; }
     }
     static EntryPlan load(Context context) {
         String json = context.getSharedPreferences(STORE, Context.MODE_PRIVATE).getString(KEY, null);

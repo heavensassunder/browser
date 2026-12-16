@@ -10,6 +10,7 @@ import android.provider.Settings;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -44,7 +45,8 @@ public final class MainActivity extends Activity {
     private String workspaceSnapshot;
     private GeminiUi gemini;
     private TableEditor editor;
-    private EditText currentSheet, currentStart, currentPace;
+    private EditText currentSheet, currentStart, currentPace, currentHours;
+    private CheckBox currentBreaks, currentVaried;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -65,8 +67,7 @@ public final class MainActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         if (editor != null && currentSheet != null) try {
-            String snapshot = TableJson.encode(editor.model(), currentSheet.getText().toString(),
-                    currentStart.getText().toString(), currentPace.getText().toString()).toString();
+            String snapshot = snapshotWorkspace().toString();
             // Avoid exceeding Android's activity-state Binder limit; named drafts are separate.
             if (snapshot.length() <= 100000) out.putString("workspace", snapshot);
         } catch (Exception ignored) { }
@@ -356,6 +357,14 @@ public final class MainActivity extends Activity {
         editor = new TableEditor(this); form.addView(editor);
         EditText pace = field(form, "Typing pace: 1 to 3.5 characters per second", "2", false);
         currentPace = pace;
+        EditText hours = field(form, "Optional target duration in hours (e.g. 1, 2 or 3); blank uses pace", "", false);
+        currentHours = hours;
+        CheckBox breaks = new CheckBox(this);
+        breaks.setText("Optional timing breaks: pause 3 seconds after every 40 characters (no typos)");
+        form.addView(breaks); currentBreaks = breaks;
+        CheckBox varied = new CheckBox(this);
+        varied.setText("Optional varied timing (alternating delays; no typos or corrections)");
+        form.addView(varied); currentVaried = varied;
         Button templates = new Button(this); templates.setText("Choose a starter template"); form.addView(templates);
         templates.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Starter templates")
                 .setItems(new String[]{"Expense", "Inventory", "Schedule", "Invoice"}, (d, which) -> {
@@ -371,7 +380,11 @@ public final class MainActivity extends Activity {
         Button drafts = new Button(this); drafts.setText("Open or delete drafts"); form.addView(drafts);
         drafts.setOnClickListener(v -> openDrafts());
         Button ai = new Button(this); ai.setText("Draft table with Gemini"); form.addView(ai);
-        ai.setOnClickListener(v -> gemini.generate(table -> editor.setModel(table)));
+        ai.setOnClickListener(v -> gemini.generate(table -> {
+            editor.setModel(table);
+            Toast.makeText(this, "Gemini draft added to the table above. Review and edit it before preparing.", Toast.LENGTH_LONG).show();
+            scroll.post(() -> scroll.smoothScrollTo(0, editor.getTop()));
+        }));
         Button keys = new Button(this); keys.setText("Gemini key settings"); form.addView(keys);
         keys.setOnClickListener(v -> gemini.settings());
         Button review = new Button(this); review.setText("Review plan"); form.addView(review);
@@ -396,14 +409,23 @@ public final class MainActivity extends Activity {
             try {
                 if (probe.outcomeFor(NavigationProbe.Signal.KEY_ENTER) != NavigationProbe.Outcome.MOVED)
                     throw new IllegalArgumentException("Record a successful Enter key test in Navigation & keyboard settings first.");
-                double speed;
-                try { speed = Double.parseDouble(pace.getText().toString()); }
-                catch (NumberFormatException invalid) { throw new IllegalArgumentException("Enter a typing pace from 1 to 3.5."); }
-                if (!(speed >= EntrySession.MIN_CPS && speed <= EntrySession.MAX_CPS))
-                    throw new IllegalArgumentException("Typing pace must be from 1 to 3.5 characters per second.");
                 EntryPlan plan = editor.model().build(sheet.getText().toString(), startCell.getText().toString(), sequenceVerified());
+                String durationInput = hours.getText().toString().trim();
+                TimingProfile timing;
+                try {
+                    timing = durationInput.isEmpty()
+                            ? TimingProfile.forPace(plan, Double.parseDouble(pace.getText().toString().trim()), breaks.isChecked(), varied.isChecked())
+                            : TimingProfile.forDuration(plan, Double.parseDouble(durationInput), breaks.isChecked(), varied.isChecked());
+                } catch (NumberFormatException invalid) {
+                    throw new IllegalArgumentException("Enter a valid pace or target duration in hours.");
+                }
                 StringBuilder preview = new StringBuilder(plan.navigationSummary());
-                preview.append("\nPace: ").append(speed).append(" characters per second.\n\nExact planned cells and actions:\n");
+                preview.append("\nEstimated active entry time: ").append(formatDuration(timing.estimatedMs))
+                        .append(" (plus countdown; manual pauses, screen lock, device delays and disconnections may extend or stop the run).")
+                        .append("\nInterval: ").append(timing.intervalMs).append(" ms. Optional breaks: ")
+                        .append(timing.breakEvery > 0 ? "3 seconds per 40 characters" : "off")
+                        .append("; varied timing: ").append(timing.varied ? "on" : "off")
+                        .append(". No typos are inserted. Keep the keyboard visible and device awake.\n\nExact planned cells and actions:\n");
                 List<EntryPlan.Cell> cells = plan.allCells(); List<List<EntryPlan.Move>> gaps = plan.gaps();
                 for (int i = 0; i < cells.size(); i++) {
                     EntryPlan.Cell cell = cells.get(i);
@@ -416,7 +438,7 @@ public final class MainActivity extends Activity {
                         + "Confirm stores the plan privately until deleted or the run ends. Nothing is sent until Start.");
                 new AlertDialog.Builder(this).setTitle("Review and prepare").setMessage(preview.toString())
                         .setNegativeButton("Cancel", null).setPositiveButton("Confirm and prepare", (d, w) -> {
-                            if (PendingSpec.save(this, plan, speed)) Toast.makeText(this,
+                            if (PendingSpec.save(this, plan, timing)) Toast.makeText(this,
                                     "Prepared. Focus the Bluetooth Keyboard field and Excel starting cell, then press Start.", Toast.LENGTH_LONG).show();
                             else Toast.makeText(this, "Could not save the plan; nothing new was prepared.", Toast.LENGTH_LONG).show();
                         }).show();
@@ -431,8 +453,7 @@ public final class MainActivity extends Activity {
     }
 
     private void rememberWorkspace() {
-        try { workspaceSnapshot = TableJson.encode(editor.model(), currentSheet.getText().toString(),
-                currentStart.getText().toString(), currentPace.getText().toString()).toString(); }
+        try { workspaceSnapshot = snapshotWorkspace().toString(); }
         catch (Exception ignored) { workspaceSnapshot = null; }
     }
 
@@ -467,8 +488,7 @@ public final class MainActivity extends Activity {
             if (n.isEmpty() || n.length() > 80) { name.setError("Enter a name of up to 80 characters."); return; }
             Runnable save = () -> {
                 try {
-                    JSONObject data = TableJson.encode(editor.model(), currentSheet.getText().toString(),
-                            currentStart.getText().toString(), currentPace.getText().toString());
+                    JSONObject data = snapshotWorkspace();
                     if (data.toString().length() > 1000000 || !new DraftStore(this).save(n, data)) throw new Exception();
                     dialog.dismiss(); Toast.makeText(this, "Draft saved on this device.", Toast.LENGTH_SHORT).show();
                 } catch (Exception error) { Toast.makeText(this, "Could not save the draft.", Toast.LENGTH_LONG).show(); }
@@ -502,6 +522,22 @@ public final class MainActivity extends Activity {
         currentSheet.setText(data.optString("sheet", "Sheet1"));
         currentStart.setText(data.optString("start", "A1"));
         currentPace.setText(data.optString("pace", "2"));
+        currentHours.setText(data.optString("durationHours", ""));
+        currentBreaks.setChecked(data.optBoolean("timingBreaks", false));
+        currentVaried.setChecked(data.optBoolean("timingVaried", false));
+    }
+
+    private JSONObject snapshotWorkspace() throws Exception {
+        return TableJson.encode(editor.model(), currentSheet.getText().toString(),
+                currentStart.getText().toString(), currentPace.getText().toString())
+                .put("durationHours", currentHours.getText().toString())
+                .put("timingBreaks", currentBreaks.isChecked())
+                .put("timingVaried", currentVaried.isChecked());
+    }
+
+    private static String formatDuration(long millis) {
+        long seconds = (millis + 999) / 1000;
+        return (seconds / 3600) + "h " + ((seconds % 3600) / 60) + "m " + (seconds % 60) + "s";
     }
 
     private EditText field(LinearLayout parent, String hint, String initial, boolean multiline) {
