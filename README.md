@@ -149,8 +149,10 @@ Covered:
 - **Pause/resume** — nothing is sent while paused; no characters are lost or duplicated.
 - **Stop** — ends the run, sends nothing afterwards, and the message never claims a rollback.
 - **Countdown** — holds every keystroke until it finishes.
-- **3.5 CPS ceiling** — enforced at construction and in the delay actually used; `3.5` is a
-  genuine pace, not rounded up to 4.
+- **Speed ceilings** — normal mode never exceeds 3.5 CPS; separate opt-in Lab Mode never exceeds
+  4 CPS, including around simulated errors and corrections.
+- **Lab safety** — random bounds, optional uncorrected typos, formula exclusion, Backspace failure,
+  and Stop during a temporary typo; ordinary entry never gets injected errors.
 - **Key delivery failure** — an undeliverable Tab fails the run and says placement is uncertain.
 - **Probe logic** — a partial probe recommends nothing; a key that arrives as text is never
   counted as navigation.
@@ -202,6 +204,34 @@ The prepared plan is removed on completion, failure, or stop, or via **Delete pr
 It can remain after abrupt termination until explicitly deleted. **Run history** stores only
 local timestamps, outcome and character counts, not spreadsheet data; it can be deleted.
 Templates and manual planning work offline.
+
+## Lab Mode (synthetic test data only)
+
+Lab Mode is separate from ordinary accurate entry. Enable it in the workspace to use random
+intervals (no typing faster than **4 characters per second**) without setting a CPS value. Its
+settings override the normal pace, target duration and normal timing options. Finish time is
+unpredictable. You can adjust:
+
+- **Typo chance:** 0–10% per eligible ASCII letter. Headings and text cells are eligible; digits,
+  non-ASCII characters and formula cells do not receive simulated typos. The actual percentage
+  will vary. By default each simulated wrong letter is followed by a real Backspace and the
+  intended letter. You can explicitly opt to leave some errors uncorrected; approximately 35%
+  of generated typo events then remain wrong, like Keyloom's synthetic mode.
+- **Pause chance and maximum:** a random break opportunity occurs after 250–600 characters;
+  the user-set chance is applied at each opportunity, with a maximum break of 0–180 seconds.
+  Short plans may have no breaks. Pause, resume and stop work during breaks.
+
+Before enabling a nonzero typo rate, use **Test Backspace for Lab typos** in the app. In a
+**disposable** Excel cell, follow the instructions to send `probe`, Backspace and Enter through
+the same Bluetooth Keyboard app; confirm only if the cell contains exactly `prob`. Re-test
+when the keyboard app, device or connection changes. The app cannot see Excel and cannot
+verify the correction: if Backspace, focus, the connection or Stop behaves unexpectedly, wrong
+characters may remain or other data may be deleted. **Never use Lab Mode on important data.**
+Review the plan and explicit Lab warning before preparing, then press Start in the keyboard.
+
+Normal mode stays accurate and keeps its **3.5 CPS** ceiling; it does not insert typos or
+Backspace. Lab Mode has the separately requested 4 CPS maximum. Neither mode can guarantee
+what Excel received or undo changes. If interrupted, check every affected cell manually.
 
 ## Optional Gemini table drafting
 

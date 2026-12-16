@@ -73,6 +73,7 @@ final class EntrySession implements Runnable {
     private final Delay delay;
     private final double charactersPerSecond;
     private final TimingProfile timing;
+    private final LabProfile lab;
     private int codePointsSent;
     private long timingWaitIndex;
 
@@ -116,6 +117,7 @@ final class EntrySession implements Runnable {
         this.delay = delay;
         this.charactersPerSecond = charactersPerSecond;
         this.timing = TimingProfile.forPace(plan, charactersPerSecond, false);
+        this.lab = null;
     }
 
     EntrySession(EntryPlan plan, TimingProfile timing, Output output, Consumer<Progress> observer) {
@@ -127,6 +129,17 @@ final class EntrySession implements Runnable {
             throw new IllegalArgumentException("Missing session configuration.");
         this.plan = plan; this.timing = timing; this.output = output; this.observer = observer; this.delay = delay;
         this.charactersPerSecond = 1000.0 / timing.intervalMs;
+        this.lab = null;
+    }
+
+    EntrySession(EntryPlan plan, LabProfile lab, Output output, Consumer<Progress> observer) {
+        this(plan, lab, output, observer, Thread::sleep);
+    }
+    EntrySession(EntryPlan plan, LabProfile lab, Output output, Consumer<Progress> observer, Delay delay) {
+        if (plan == null || lab == null || output == null || observer == null || delay == null)
+            throw new IllegalArgumentException("Missing Lab Mode configuration.");
+        this.plan = plan; this.lab = lab; this.output = output; this.observer = observer; this.delay = delay;
+        this.timing = TimingProfile.forPace(plan, 2, false); this.charactersPerSecond = 2;
     }
 
     double charactersPerSecond() { return charactersPerSecond; }
@@ -149,7 +162,7 @@ final class EntrySession implements Runnable {
     }
 
     private int nextDelayMs() {
-        return timing.intervalFor(timingWaitIndex++);
+        return lab != null ? lab.nextDelayMs() : timing.intervalFor(timingWaitIndex++);
     }
 
     Phase phase() { return phase; }
@@ -303,30 +316,61 @@ final class EntrySession implements Runnable {
             if (!awaitTyping()) return;
 
             String value = cell.typed();
+            StringBuilder attemptedValue = new StringBuilder();
             for (int c = 0; c < value.length();) {
                 if (!awaitTyping()) return;
                 if (c > 0 && !sleepPausable(nextDelayMs())) return;
                 say(cell);
-                int width = Character.charCount(value.codePointAt(c));
-                if (!sendText(value.substring(c, c + width))) {
+                int cp = value.codePointAt(c);
+                int width = Character.charCount(cp);
+                String intended = value.substring(c, c + width);
+                String attempted = intended;
+                boolean incorrectLeft = false;
+                if (lab != null && lab.shouldTypo(cell.kind, cp)) {
+                    // A wrong character can remain if the user stops, the connection fails,
+                    // or Excel handles Backspace differently. Never assume rollback succeeded.
+                    String wrong = lab.wrongLetter(cp);
+                    if (!sendText(wrong)) {
+                        if (phase == Phase.STOPPED) return;
+                        lastError = "A simulated typo could not be sent. Check " + cell.ref + ".";
+                        finish(Phase.FAILED); return;
+                    }
+                    if (lab.correctTypo()) {
+                        if (!sleepPausable(nextDelayMs())) return;
+                        if (!sendKey(KeyNav.Key.BACKSPACE)) {
+                            if (phase == Phase.STOPPED) return;
+                            lastError = "Backspace was rejected. A simulated typo may remain in " + cell.ref + ".";
+                            finish(Phase.FAILED); return;
+                        }
+                        pressedKeys.add(KeyNav.Key.BACKSPACE);
+                        if (!sleepPausable(nextDelayMs())) return;
+                    } else {
+                        attempted = wrong;
+                        incorrectLeft = true;
+                    }
+                }
+                if (!incorrectLeft && !sendText(intended)) {
                     if (phase == Phase.STOPPED) return;
                     lastError = "The input connection rejected a character for " + cell.ref + ".";
                     finish(Phase.FAILED);
                     return;
                 }
+                attemptedValue.append(attempted);
                 charactersSent += width;
                 c += width;
                 codePointsSent++;
                 publish();
-                if (timing.breakEvery > 0 && codePointsSent % timing.breakEvery == 0) {
+                int breakMs = lab != null ? lab.pauseAfterCharacter()
+                        : timing.breakEvery > 0 && codePointsSent % timing.breakEvery == 0 ? timing.breakMs : 0;
+                if (breakMs > 0) {
                     automaticBreak = true;
                     publish();
-                    if (!sleepPausable(timing.breakMs)) return;
+                    if (!sleepPausable(breakMs)) return;
                     automaticBreak = false;
                     publish();
                 }
             }
-            sentCells.add(value);
+            sentCells.add(attemptedValue.toString());
             publish();
 
             if (i < cells.size() - 1) {

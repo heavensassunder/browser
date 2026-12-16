@@ -13,7 +13,7 @@ final class PendingSpec {
     private static final String KEY = "reviewedPlan";
     private PendingSpec() {}
 
-    static boolean save(Context context, EntryPlan plan, TimingProfile timing) {
+    static boolean save(Context context, EntryPlan plan, TimingProfile timing, LabProfile lab) {
         if (timing == null) return false;
         try {
             JSONObject object = new JSONObject();
@@ -21,6 +21,10 @@ final class PendingSpec {
             object.put("intervalMs", timing.intervalMs);
             object.put("breaks", timing.breakEvery > 0);
             object.put("varied", timing.varied);
+            object.put("labMode", lab != null);
+            if (lab != null) object.put("labSeed", lab.seed).put("labTypos", lab.typoPercent)
+                    .put("labPauseChance", lab.pauseChancePercent).put("labMaxPause", lab.maxPauseSeconds)
+                    .put("labLeaveUncorrected", lab.leaveSomeUncorrected);
             JSONArray headings = new JSONArray();
             for (String heading : plan.headings()) headings.put(heading);
             object.put("headings", headings);
@@ -38,6 +42,18 @@ final class PendingSpec {
     }
     static boolean isReady(Context context) { return load(context) != null; }
     static void clear(Context context) { context.getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().remove(KEY).commit(); }
+    static boolean isLab(Context context) {
+        try { return new JSONObject(context.getSharedPreferences(STORE, Context.MODE_PRIVATE).getString(KEY, "{}"))
+                .optBoolean("labMode", false); } catch (Exception invalid) { return false; }
+    }
+    static LabProfile lab(Context context) {
+        try {
+            JSONObject data = new JSONObject(context.getSharedPreferences(STORE, Context.MODE_PRIVATE).getString(KEY, "{}"));
+            if (!data.getBoolean("labMode")) return null;
+            return new LabProfile(data.getLong("labSeed"), data.getInt("labTypos"),
+                    data.getInt("labPauseChance"), data.getInt("labMaxPause"), data.optBoolean("labLeaveUncorrected", false));
+        } catch (Exception invalid) { return null; }
+    }
     static TimingProfile timing(Context context, EntryPlan plan) {
         try {
             String data = context.getSharedPreferences(STORE, Context.MODE_PRIVATE).getString(KEY, "{}");

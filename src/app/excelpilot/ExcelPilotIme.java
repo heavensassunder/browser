@@ -30,6 +30,7 @@ public final class ExcelPilotIme extends InputMethodService {
     private LinearLayout probeRow;
     private ProgressBar progressBar;
     private TimingProfile currentTiming;
+    private LabProfile currentLab;
     private Button start;
     private Button pause;
     private Button stop;
@@ -69,10 +70,17 @@ public final class ExcelPilotIme extends InputMethodService {
             probeRow.addView(probeButton, weight());
         }
         probeRow.setVisibility(View.GONE);
+        Button backspaceProbe = button("Test Backspace (disposable cell only)");
+        backspaceProbe.setVisibility(View.GONE);
+        backspaceProbe.setOnClickListener(v -> sendBackspaceProbe());
         Button toggleProbe = button("Navigation test");
-        toggleProbe.setOnClickListener(v -> probeRow.setVisibility(probeRow.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE));
+        toggleProbe.setOnClickListener(v -> {
+            int visibility = probeRow.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE;
+            probeRow.setVisibility(visibility); backspaceProbe.setVisibility(visibility);
+        });
         panel.addView(toggleProbe, new LinearLayout.LayoutParams(-1, -2));
         panel.addView(probeRow, new LinearLayout.LayoutParams(-1, -2));
+        panel.addView(backspaceProbe, new LinearLayout.LayoutParams(-1, -2));
 
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -161,6 +169,16 @@ public final class ExcelPilotIme extends InputMethodService {
                 + "Note: acceptance here does not prove Excel moved.");
     }
 
+    private void sendBackspaceProbe() {
+        if (ownEditor || session != null) { status.setText("Switch to the Bluetooth Keyboard app and stop any running plan first."); return; }
+        InputConnection current = getCurrentInputConnection();
+        if (current == null) { status.setText("No focused Bluetooth Keyboard field."); return; }
+        boolean down = current.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyNav.Key.BACKSPACE.androidKeyCode()));
+        boolean up = current.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyNav.Key.BACKSPACE.androidKeyCode()));
+        status.setText((down && up ? "Android accepted Backspace." : "Android reported rejection; part of the event may have arrived.")
+                + " Inspect the disposable Excel cell. This app cannot verify what changed.");
+    }
+
     // ------------------------------------------------------------------ plan run
 
     private void onStart() {
@@ -186,10 +204,19 @@ public final class ExcelPilotIme extends InputMethodService {
             status.setText("Multi-column row transition is not confirmed. Nothing was sent; verify it in the app settings.");
             return;
         }
-        currentTiming = PendingSpec.timing(this, plan);
-        if (currentTiming == null) { status.setText("Prepared timing is invalid; review and prepare the plan again. Nothing was sent."); return; }
-        session = new EntrySession(plan, currentTiming, new Bridge(),
-                progress -> main.post(() -> render(progress)));
+        currentLab = PendingSpec.isLab(this) ? PendingSpec.lab(this) : null;
+        if (PendingSpec.isLab(this) && currentLab == null) {
+            status.setText("Prepared Lab Mode settings are invalid; prepare again. Nothing was sent."); return;
+        }
+        if (currentLab != null && currentLab.typoPercent > 0
+                && !getSharedPreferences("excelpilot.probe", MODE_PRIVATE).getBoolean("lab.backspace.v1", false)) {
+            status.setText("Test and confirm Backspace in Lab settings before starting typos. Nothing was sent."); return;
+        }
+        currentTiming = currentLab == null ? PendingSpec.timing(this, plan) : null;
+        if (currentLab == null && currentTiming == null) { status.setText("Prepared timing is invalid; review and prepare again. Nothing was sent."); return; }
+        session = currentLab == null
+                ? new EntrySession(plan, currentTiming, new Bridge(), progress -> main.post(() -> render(progress)))
+                : new EntrySession(plan, currentLab, new Bridge(), progress -> main.post(() -> render(progress)));
         session.start();
         setKeepScreenOn(true);
         setControls(false, true, true);
@@ -217,9 +244,16 @@ public final class ExcelPilotIme extends InputMethodService {
         if (status == null) return;
         StringBuilder text = new StringBuilder(progress.message);
         text.append('\n').append(progress.charactersSent).append('/').append(progress.charactersTotal)
-                .append(" characters accepted by Android\nInterval: ").append(currentTiming == null ? 0 : currentTiming.intervalMs)
-                .append(" ms baseline; breaks ").append(currentTiming != null && currentTiming.breakEvery > 0 ? "on" : "off")
-                .append("; varied timing ").append(currentTiming != null && currentTiming.varied ? "on" : "off");
+                .append(" intended characters accepted by Android");
+        if (currentLab != null) {
+            text.append("\nLAB MODE: random timing (maximum 4 CPS), ").append(currentLab.typoPercent)
+                    .append("% typo chance; pauses up to ").append(currentLab.maxPauseSeconds).append(" seconds.")
+                    .append(currentLab.leaveSomeUncorrected ? " Some typos are intentionally uncorrected." : " Typos are attempted to be corrected.");
+        } else if (currentTiming != null) {
+            text.append("\nInterval: ").append(currentTiming.intervalMs).append(" ms baseline; breaks ")
+                    .append(currentTiming.breakEvery > 0 ? "on" : "off").append("; varied timing ")
+                    .append(currentTiming.varied ? "on" : "off");
+        }
         if (progressBar != null) progressBar.setProgress(progress.charactersTotal == 0 ? 0 :
                 (int)(100L * progress.charactersSent / progress.charactersTotal));
         boolean finished = progress.phase == EntrySession.Phase.COMPLETE
@@ -227,7 +261,11 @@ public final class ExcelPilotIme extends InputMethodService {
                 || progress.phase == EntrySession.Phase.FAILED;
         if (finished) {
             text.append("\n\nAndroid acceptance does not prove Excel received the entry. Stopping cannot undo it.");
+            if (currentLab != null && currentLab.leaveSomeUncorrected && currentLab.typoPercent > 0)
+                text.append("\nLab Mode can deliberately leave typos. Inspect every cell.");
             if (progress.phase != EntrySession.Phase.COMPLETE) {
+                if (currentLab != null && currentLab.typoPercent > 0)
+                    text.append("\nA simulated typo may remain in the current cell. Inspect and fix it manually.");
                 if (!progress.currentRef.isEmpty()) text.append("\nLast cell in progress: ").append(progress.currentRef).append(" (not verified).");
                 text.append("\nInspect Excel, including the current cell. Choose your own restart point and prepare a new plan; automatic resume could duplicate or overwrite values.");
             }

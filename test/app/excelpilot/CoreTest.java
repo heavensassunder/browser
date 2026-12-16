@@ -28,13 +28,18 @@ public final class CoreTest {
         stopDoesNotClaimUndo();
         countdownHoldsEverything();
         pauseDuringCountdown();
+        labModeChecks();
+        labUncorrectedOptIn();
+        labTypoFailureStops();
+        labStopDuringTypo();
+        labPauseDuringBreak();
         durationTimingAndBreaks();
         paceCeiling();
         keyDeliveryFailureFails();
         probeRecommendations();
         System.out.println("Passed: plan shape, exact values, injection guards, cell refs, traversal, "
                 + "navigation honesty, pre-start silence, entry, pause/resume, stop, countdown, pace ceiling, "
-                + "key failure, probe recommendations");
+                + "key failure, probe recommendations, lab timing, typo correction/failure, lab pause/stop");
     }
 
     private static void tableEditorModel() {
@@ -480,6 +485,122 @@ public final class CoreTest {
         check(sawCountdown, "progress must report the countdown");
         runner.join(TimeUnit.SECONDS.toMillis(60));
         check(session.phase() == EntrySession.Phase.COMPLETE, "completes after the countdown");
+    }
+
+    private static void labModeChecks() {
+        reject(() -> new LabProfile(1, 11, 50, 180), "typo rate bounded");
+        reject(() -> new LabProfile(1, 3, 50, 181), "break duration bounded");
+        LabProfile profile = new LabProfile(12, 10, 100, 180);
+        for (int i = 0; i < 2000; i++) {
+            check(profile.nextDelayMs() >= 250, "Lab Mode is capped at four chars per second");
+            check(!profile.shouldTypo(EntryPlan.Kind.FORMULA, 'a'), "formulas never have simulated typos");
+            check(!profile.shouldTypo(EntryPlan.Kind.TEXT, '3'), "digits never have simulated typos");
+        }
+        boolean sawPause = false;
+        for (int i = 0; i < 2000; i++) {
+            int pause = profile.pauseAfterCharacter();
+            check(pause >= 0 && pause <= 180000, "break bounded to three minutes");
+            sawPause |= pause > 0;
+        }
+        check(sawPause, "100 percent pause chance produces a random break");
+        StringBuilder text = new StringBuilder(); for (int i = 0; i < 100; i++) text.append('a');
+        EntryPlan plan = EntryPlan.build("S", "A1", KeyNav.SINGLE_COLUMN, Arrays.asList("a"),
+                Arrays.asList(Arrays.asList(text.toString())), Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT)));
+        StringBuilder cell = new StringBuilder(), completed = new StringBuilder();
+        int[] corrections = {0}; long[] minWait = {Long.MAX_VALUE}, clock = {0}, lastCharacter = {-1};
+        EntrySession.Output output = new EntrySession.Output() {
+            public boolean type(String value) {
+                if (lastCharacter[0] >= 0) check(clock[0] - lastCharacter[0] >= 250, "real sends must respect 4 CPS");
+                lastCharacter[0] = clock[0]; cell.append(value); return true;
+            }
+            public boolean press(KeyNav.Key key) {
+                if (key == KeyNav.Key.BACKSPACE) { corrections[0]++; cell.deleteCharAt(cell.length() - 1); }
+                else if (key == KeyNav.Key.ENTER) { completed.append(cell); cell.setLength(0); }
+                return true;
+            }
+        };
+        EntrySession session = new EntrySession(plan, new LabProfile(12, 10, 0, 0), output, p -> {},
+                (int ms) -> { clock[0] += ms; if (ms < minWait[0]) minWait[0] = ms; });
+        session.start(); session.run();
+        check(session.phase() == EntrySession.Phase.COMPLETE, "lab session completes");
+        check(corrections[0] > 0, "lab emits test typos and Backspace");
+        check(completed.toString().equals("a" + text), "emulated corrections preserve intended text");
+        check(minWait[0] > 0, "lab schedules delays");
+    }
+
+    private static void labUncorrectedOptIn() {
+        StringBuilder text = new StringBuilder(); for (int i = 0; i < 200; i++) text.append('a');
+        EntryPlan plan = EntryPlan.build("S", "A1", KeyNav.SINGLE_COLUMN, Arrays.asList("a"),
+                Arrays.asList(Arrays.asList(text.toString())), Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT)));
+        StringBuilder cell = new StringBuilder(), completed = new StringBuilder();
+        EntrySession.Output output = new EntrySession.Output() {
+            public boolean type(String value) { cell.append(value); return true; }
+            public boolean press(KeyNav.Key key) {
+                if (key == KeyNav.Key.BACKSPACE) cell.deleteCharAt(cell.length() - 1);
+                else if (key == KeyNav.Key.ENTER) { completed.append(cell); cell.setLength(0); }
+                return true;
+            }
+        };
+        EntrySession session = new EntrySession(plan, new LabProfile(12, 10, 0, 0, true), output, p -> {}, (int ms) -> {});
+        session.start(); session.run();
+        check(session.phase() == EntrySession.Phase.COMPLETE, "opt-in uncorrected lab completes");
+        check(completed.length() == text.length() + 1 && !completed.toString().equals("a" + text),
+                "explicit opt-in can leave a wrong character");
+        check((session.sentCells().get(0) + session.sentCells().get(1)).equals(completed.toString()),
+                "attempted cells report the text sent, not the intended text");
+    }
+
+    private static EntryPlan labTestPlan() {
+        StringBuilder text = new StringBuilder(); for (int i = 0; i < 80; i++) text.append('a');
+        return EntryPlan.build("S", "A1", KeyNav.SINGLE_COLUMN, Arrays.asList("a"),
+                Arrays.asList(Arrays.asList(text.toString())), Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT)));
+    }
+
+    private static long firstTypoSeed() {
+        for (long seed = 0; seed < 1000; seed++) if (new LabProfile(seed, 10, 0, 0).shouldTypo(EntryPlan.Kind.TEXT, 'a')) return seed;
+        throw new AssertionError("expected a deterministic seed");
+    }
+
+    private static void labTypoFailureStops() {
+        EntryPlan plan = labTestPlan(); Recorder recorder = new Recorder(); recorder.failKey = KeyNav.Key.BACKSPACE;
+        EntrySession session = new EntrySession(plan, new LabProfile(firstTypoSeed(), 10, 0, 0), recorder, p -> {}, (int ms) -> {});
+        session.start(); session.run();
+        check(session.phase() == EntrySession.Phase.FAILED, "Backspace failure must stop lab entry");
+        check(session.lastError().contains("typo may remain"), "error warns that incorrect data may remain");
+        check(recorder.keys.isEmpty(), "no navigation follows failed correction");
+    }
+
+    private static void labStopDuringTypo() throws Exception {
+        CountDownLatch typoSent = new CountDownLatch(1); Recorder recorder = new Recorder();
+        EntrySession.Output output = new EntrySession.Output() {
+            public boolean type(String value) { recorder.type(value); if (value.equals("s")) typoSent.countDown(); return true; }
+            public boolean press(KeyNav.Key key) { return recorder.press(key); }
+        };
+        EntrySession session = new EntrySession(labTestPlan(), new LabProfile(firstTypoSeed(), 10, 0, 0), output, p -> {});
+        session.start(); Thread worker = new Thread(session); worker.start();
+        check(typoSent.await(10, TimeUnit.SECONDS), "temporary typo was sent");
+        session.stop(); worker.join(5000);
+        check(!worker.isAlive() && session.phase() == EntrySession.Phase.STOPPED, "stop ends lab run");
+        check(recorder.typedTogether().equals("s") && recorder.keys.isEmpty(), "stop does not silently correct or navigate");
+    }
+
+    private static void labPauseDuringBreak() throws Exception {
+        StringBuilder text = new StringBuilder(); for (int i = 0; i < 300; i++) text.append('a');
+        EntryPlan plan = EntryPlan.build("S", "A1", KeyNav.SINGLE_COLUMN, Arrays.asList("a"),
+                Arrays.asList(Arrays.asList(text.toString()), Arrays.asList(text.toString())),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT), Arrays.asList(EntryPlan.Kind.TEXT)));
+        Recorder recorder = new Recorder(); CountDownLatch breaking = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        EntrySession session = new EntrySession(plan, new LabProfile(12, 0, 100, 180), recorder,
+                p -> { if (p.message.startsWith("Timing break")) breaking.countDown(); },
+                (int millis) -> { if (breaking.getCount() == 0) release.await(); });
+        session.start(); Thread worker = new Thread(session); worker.start();
+        check(breaking.await(10, TimeUnit.SECONDS), "lab reaches an automatic break");
+        session.pause(); int frozen = recorder.typed.size(); release.countDown(); Thread.sleep(200);
+        check(session.phase() == EntrySession.Phase.PAUSED && recorder.typed.size() == frozen,
+                "pause during a lab break prevents input");
+        session.stop(); worker.join(5000);
+        check(!worker.isAlive() && session.phase() == EntrySession.Phase.STOPPED, "stop interrupts the paused lab break");
     }
 
     private static void durationTimingAndBreaks() {

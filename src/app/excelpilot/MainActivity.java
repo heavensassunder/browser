@@ -17,6 +17,7 @@ import java.util.Collections;
 import java.util.List;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 import org.json.JSONObject;
@@ -46,7 +47,8 @@ public final class MainActivity extends Activity {
     private GeminiUi gemini;
     private TableEditor editor;
     private EditText currentSheet, currentStart, currentPace, currentHours;
-    private CheckBox currentBreaks, currentVaried;
+    private CheckBox currentBreaks, currentVaried, currentLabMode, currentLeaveTypos;
+    private SeekBar currentTypos, currentLabPauses, currentLabMaxPause;
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -186,6 +188,7 @@ public final class MainActivity extends Activity {
         getSharedPreferences(STORE, Context.MODE_PRIVATE).edit().clear().apply();
         PendingSpec.clear(this);
         setSequenceVerified(false);
+        setBackspaceVerified(false);
         render();
     }
 
@@ -298,6 +301,7 @@ public final class MainActivity extends Activity {
                 .setItems(labels, (dialog, which) -> {
                     PendingSpec.clear(this);
                     setSequenceVerified(false);
+                    setBackspaceVerified(false);
                     probe.record(signal, outcomes[which]);
                     saveProbe();
                     render();
@@ -342,6 +346,26 @@ public final class MainActivity extends Activity {
                 }).show();
     }
 
+    private boolean backspaceVerified() {
+        return getSharedPreferences(STORE, MODE_PRIVATE).getBoolean("lab.backspace.v1", false);
+    }
+    private void setBackspaceVerified(boolean verified) {
+        getSharedPreferences(STORE, MODE_PRIVATE).edit().putBoolean("lab.backspace.v1", verified).apply();
+    }
+    private void showBackspaceTest() {
+        new AlertDialog.Builder(this).setTitle("Test Backspace for Lab Mode")
+                .setMessage("Use a disposable empty Excel cell; this test changes it. In the Bluetooth Keyboard app, switch to ExcelPilot and open Navigation test. "
+                        + "Press TXT MARKER to type probe, then press Test Backspace, then Enter. "
+                        + "Inspect Excel: the cell must contain exactly prob, with only the final e removed. "
+                        + "Only confirm if this exact sequence worked. ExcelPilot cannot see the result, and Backspace can delete data if focus is wrong.")
+                .setNeutralButton("Not confirmed", (d, w) -> { setBackspaceVerified(false); PendingSpec.clear(this); })
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Tested: cell says prob", (d, w) -> {
+                    setBackspaceVerified(true);
+                    Toast.makeText(this, "Backspace test recorded for this setup. Re-test after changing devices or apps.", Toast.LENGTH_LONG).show();
+                }).show();
+    }
+
     private void showPlanScreen() {
         ScrollView scroll = new ScrollView(this);
         LinearLayout form = new LinearLayout(this);
@@ -355,16 +379,40 @@ public final class MainActivity extends Activity {
         EditText startCell = field(form, "Starting cell", "A1", false);
         currentSheet = sheet; currentStart = startCell;
         editor = new TableEditor(this); form.addView(editor);
-        EditText pace = field(form, "Typing pace: 1 to 3.5 characters per second", "2", false);
+        CheckBox labMode = new CheckBox(this);
+        labMode.setText("LAB MODE — synthetic random typing, pauses and temporary typos (test data only)");
+        form.addView(labMode); currentLabMode = labMode;
+        LinearLayout accurateControls = new LinearLayout(this); accurateControls.setOrientation(LinearLayout.VERTICAL);
+        form.addView(accurateControls);
+        EditText pace = field(accurateControls, "Typing pace: 1 to 3.5 characters per second", "2", false);
         currentPace = pace;
-        EditText hours = field(form, "Optional target duration in hours (e.g. 1, 2 or 3); blank uses pace", "", false);
+        EditText hours = field(accurateControls, "Optional target duration in hours (e.g. 1, 2 or 3); blank uses pace", "", false);
         currentHours = hours;
         CheckBox breaks = new CheckBox(this);
         breaks.setText("Optional timing breaks: pause 3 seconds after every 40 characters (no typos)");
-        form.addView(breaks); currentBreaks = breaks;
+        accurateControls.addView(breaks); currentBreaks = breaks;
         CheckBox varied = new CheckBox(this);
         varied.setText("Optional varied timing (alternating delays; no typos or corrections)");
-        form.addView(varied); currentVaried = varied;
+        accurateControls.addView(varied); currentVaried = varied;
+        LinearLayout labControls = new LinearLayout(this); labControls.setOrientation(LinearLayout.VERTICAL);
+        TextView warning = new TextView(this);
+        warning.setText("Lab Mode uses random timing up to 4 characters/second and overrides normal pace and duration settings. "
+                + "By default temporary wrong letters are followed by Backspace and the correct letter; if stopped or a key is lost, errors can remain or other text can be deleted. "
+                + "Never use important data. Formula cells are not given typos. Breaks are random, at most 3 minutes.");
+        labControls.addView(warning);
+        currentTypos = slider(labControls, "Typo chance per eligible letter", 10, 3, "%");
+        CheckBox leaveTypos = new CheckBox(this);
+        leaveTypos.setText("Optional: deliberately leave some typos uncorrected (wrong data, test only)");
+        labControls.addView(leaveTypos); currentLeaveTypos = leaveTypos;
+        currentLabPauses = slider(labControls, "Chance at each pause opportunity", 100, 50, "%");
+        currentLabMaxPause = slider(labControls, "Maximum random pause", 180, 180, " seconds");
+        Button testBackspace = new Button(this); testBackspace.setText("Test Backspace for Lab typos");
+        testBackspace.setOnClickListener(v -> showBackspaceTest()); labControls.addView(testBackspace);
+        labControls.setVisibility(View.GONE); form.addView(labControls);
+        labMode.setOnCheckedChangeListener((button, checked) -> {
+            labControls.setVisibility(checked ? View.VISIBLE : View.GONE);
+            accurateControls.setVisibility(checked ? View.GONE : View.VISIBLE);
+        });
         Button templates = new Button(this); templates.setText("Choose a starter template"); form.addView(templates);
         templates.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Starter templates")
                 .setItems(new String[]{"Expense", "Inventory", "Schedule", "Invoice"}, (d, which) -> {
@@ -399,10 +447,11 @@ public final class MainActivity extends Activity {
         });
         Button settings = new Button(this); settings.setText("Navigation & keyboard settings"); form.addView(settings);
         settings.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Navigation & keyboard")
-                .setItems(new String[]{"Verify multi-column row transition", "Individual key diagnostics", "Enable or switch keyboard"}, (d, which) -> {
+                .setItems(new String[]{"Verify multi-column row transition", "Individual key diagnostics", "Enable or switch keyboard", "Test Backspace for Lab typos"}, (d, which) -> {
                     if (which == 0) showSequenceTest();
                     else if (which == 1) { rememberWorkspace(); setContentView(buildUi()); loadProbe(); render(); }
-                    else openImeSettings();
+                    else if (which == 2) openImeSettings();
+                    else showBackspaceTest();
                 }).show());
         scroll.addView(form); setContentView(scroll);
         review.setOnClickListener(v -> {
@@ -410,22 +459,47 @@ public final class MainActivity extends Activity {
                 if (probe.outcomeFor(NavigationProbe.Signal.KEY_ENTER) != NavigationProbe.Outcome.MOVED)
                     throw new IllegalArgumentException("Record a successful Enter key test in Navigation & keyboard settings first.");
                 EntryPlan plan = editor.model().build(sheet.getText().toString(), startCell.getText().toString(), sequenceVerified());
-                String durationInput = hours.getText().toString().trim();
+                boolean useLab = labMode.isChecked();
+                LabProfile lab = null;
                 TimingProfile timing;
-                try {
-                    timing = durationInput.isEmpty()
-                            ? TimingProfile.forPace(plan, Double.parseDouble(pace.getText().toString().trim()), breaks.isChecked(), varied.isChecked())
-                            : TimingProfile.forDuration(plan, Double.parseDouble(durationInput), breaks.isChecked(), varied.isChecked());
-                } catch (NumberFormatException invalid) {
-                    throw new IllegalArgumentException("Enter a valid pace or target duration in hours.");
-                }
                 StringBuilder preview = new StringBuilder(plan.navigationSummary());
-                preview.append("\nEstimated active entry time: ").append(formatDuration(timing.estimatedMs))
-                        .append(" (plus countdown; manual pauses, screen lock, device delays and disconnections may extend or stop the run).")
-                        .append("\nInterval: ").append(timing.intervalMs).append(" ms. Optional breaks: ")
-                        .append(timing.breakEvery > 0 ? "3 seconds per 40 characters" : "off")
-                        .append("; varied timing: ").append(timing.varied ? "on" : "off")
-                        .append(". No typos are inserted. Keep the keyboard visible and device awake.\n\nExact planned cells and actions:\n");
+                if (useLab) {
+                    int typoPercent = currentTypos.getProgress();
+                    if (typoPercent > 0 && !backspaceVerified())
+                        throw new IllegalArgumentException("Test and confirm Backspace for Lab typos first, using the button in Lab Mode.");
+                    lab = new LabProfile(new java.util.Random().nextLong(), typoPercent,
+                            currentLabPauses.getProgress(), currentLabMaxPause.getProgress(), leaveTypos.isChecked());
+                    timing = TimingProfile.forPace(plan, 2, false); // ignored by Lab Mode
+                    preview.append("\n\nLAB MODE — SYNTHETIC TEST, NOT ACCURATE ENTRY\n")
+                            .append("Random delays: maximum 4 characters per second. Typo chance: ").append(lab.typoPercent)
+                            .append("% per eligible ASCII letter, random rather than an exact percentage; formulas are excluded. ")
+                            .append(lab.leaveSomeUncorrected
+                                    ? "Approximately 35% of simulated typos are deliberately left uncorrected; the rest are followed by Backspace and the correct letter. "
+                                    : "Wrong letters are followed by Backspace and the correct letter. ")
+                            .append("Random pause chance: ")
+                            .append(lab.pauseChancePercent).append("% at opportunities every 250–600 characters, each up to ")
+                            .append(lab.maxPauseSeconds).append(" seconds. The exact extra actions and pauses are random and not listed below. ")
+                            .append("Pace and target duration fields are ignored in Lab Mode; finish time is unpredictable.\n\n")
+                            .append("Use disposable test data. Stopping or a connection/Backspace failure can leave mistakes or delete other content. "
+                                    + "The app cannot see whether corrections worked; verify every cell in Excel.");
+                } else {
+                    String durationInput = hours.getText().toString().trim();
+                    try {
+                        timing = durationInput.isEmpty()
+                                ? TimingProfile.forPace(plan, Double.parseDouble(pace.getText().toString().trim()), breaks.isChecked(), varied.isChecked())
+                                : TimingProfile.forDuration(plan, Double.parseDouble(durationInput), breaks.isChecked(), varied.isChecked());
+                    } catch (NumberFormatException invalid) {
+                        throw new IllegalArgumentException("Enter a valid pace or target duration in hours.");
+                    }
+                    preview.append("\nEstimated active entry time: ").append(formatDuration(timing.estimatedMs))
+                            .append(" (plus countdown; manual pauses, screen lock, device delays and disconnections may extend or stop the run).")
+                            .append("\nInterval: ").append(timing.intervalMs).append(" ms. Optional breaks: ")
+                            .append(timing.breakEvery > 0 ? "3 seconds per 40 characters" : "off")
+                            .append("; varied timing: ").append(timing.varied ? "on" : "off")
+                            .append(". No typos are inserted.");
+                }
+                preview.append("\n\nKeep the keyboard visible and device awake.\n\nPlanned cells and navigation:\n");
+                final LabProfile selectedLab = lab;
                 List<EntryPlan.Cell> cells = plan.allCells(); List<List<EntryPlan.Move>> gaps = plan.gaps();
                 for (int i = 0; i < cells.size(); i++) {
                     EntryPlan.Cell cell = cells.get(i);
@@ -437,8 +511,8 @@ public final class MainActivity extends Activity {
                         + "Stop cannot undo. Formulas are not calculated by this app.\n\n"
                         + "Confirm stores the plan privately until deleted or the run ends. Nothing is sent until Start.");
                 new AlertDialog.Builder(this).setTitle("Review and prepare").setMessage(preview.toString())
-                        .setNegativeButton("Cancel", null).setPositiveButton("Confirm and prepare", (d, w) -> {
-                            if (PendingSpec.save(this, plan, timing)) Toast.makeText(this,
+                        .setNegativeButton("Cancel", null).setPositiveButton(useLab ? "Confirm Lab and prepare" : "Confirm and prepare", (d, w) -> {
+                            if (PendingSpec.save(this, plan, timing, selectedLab)) Toast.makeText(this,
                                     "Prepared. Focus the Bluetooth Keyboard field and Excel starting cell, then press Start.", Toast.LENGTH_LONG).show();
                             else Toast.makeText(this, "Could not save the plan; nothing new was prepared.", Toast.LENGTH_LONG).show();
                         }).show();
@@ -525,6 +599,11 @@ public final class MainActivity extends Activity {
         currentHours.setText(data.optString("durationHours", ""));
         currentBreaks.setChecked(data.optBoolean("timingBreaks", false));
         currentVaried.setChecked(data.optBoolean("timingVaried", false));
+        currentLabMode.setChecked(data.optBoolean("labMode", false));
+        currentTypos.setProgress(data.optInt("labTypos", 3));
+        currentLabPauses.setProgress(data.optInt("labPauseChance", 50));
+        currentLabMaxPause.setProgress(data.optInt("labMaxPause", 180));
+        currentLeaveTypos.setChecked(data.optBoolean("labLeaveUncorrected", false));
     }
 
     private JSONObject snapshotWorkspace() throws Exception {
@@ -532,12 +611,27 @@ public final class MainActivity extends Activity {
                 currentStart.getText().toString(), currentPace.getText().toString())
                 .put("durationHours", currentHours.getText().toString())
                 .put("timingBreaks", currentBreaks.isChecked())
-                .put("timingVaried", currentVaried.isChecked());
+                .put("timingVaried", currentVaried.isChecked())
+                .put("labMode", currentLabMode.isChecked()).put("labTypos", currentTypos.getProgress())
+                .put("labPauseChance", currentLabPauses.getProgress()).put("labMaxPause", currentLabMaxPause.getProgress())
+                .put("labLeaveUncorrected", currentLeaveTypos.isChecked());
     }
 
     private static String formatDuration(long millis) {
         long seconds = (millis + 999) / 1000;
         return (seconds / 3600) + "h " + ((seconds % 3600) / 60) + "m " + (seconds % 60) + "s";
+    }
+
+    private SeekBar slider(LinearLayout parent, String label, int max, int initial, String suffix) {
+        TextView display = new TextView(this); parent.addView(display);
+        SeekBar slider = new SeekBar(this); slider.setMax(max); slider.setProgress(initial); parent.addView(slider);
+        display.setText(label + ": " + initial + suffix);
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            public void onProgressChanged(SeekBar view, int value, boolean fromUser) { display.setText(label + ": " + value + suffix); }
+            public void onStartTrackingTouch(SeekBar view) {}
+            public void onStopTrackingTouch(SeekBar view) {}
+        });
+        return slider;
     }
 
     private EditText field(LinearLayout parent, String hint, String initial, boolean multiline) {

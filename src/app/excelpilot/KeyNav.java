@@ -14,6 +14,7 @@ final class KeyNav {
     enum Key {
         TAB,
         ENTER,
+        BACKSPACE,
         LEFT,
         RIGHT,
         UP,
@@ -24,6 +25,7 @@ final class KeyNav {
             switch (this) {
                 case TAB: return 61;      // KEYCODE_TAB
                 case ENTER: return 66;    // KEYCODE_ENTER
+                case BACKSPACE: return 67; // KEYCODE_DEL (backspace)
                 case LEFT: return 21;     // KEYCODE_DPAD_LEFT
                 case RIGHT: return 22;    // KEYCODE_DPAD_RIGHT
                 case UP: return 19;       // KEYCODE_DPAD_UP
@@ -36,6 +38,7 @@ final class KeyNav {
             switch (this) {
                 case TAB: return "Tab";
                 case ENTER: return "Enter";
+                case BACKSPACE: return "Backspace";
                 case LEFT: return "\u2190";
                 case RIGHT: return "\u2192";
                 case UP: return "\u2191";
