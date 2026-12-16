@@ -41,7 +41,7 @@ public final class JsonTest {
         try { GeminiClient.parseResponse(truncated.toString()); throw new AssertionError("Truncated AI response accepted"); }
         catch (GeminiClient.Failure expected) { }
         JSONObject oversized = new JSONObject(saved.toString());
-        StringBuilder tooLong = new StringBuilder(); for (int i = 0; i < 301; i++) tooLong.append('x');
+        StringBuilder tooLong = new StringBuilder(); for (int i = 0; i < EntryPlan.MAX_CELL_CHARS + 1; i++) tooLong.append('x');
         oversized.getJSONArray("rows").getJSONArray(0).getJSONObject(0).put("value", tooLong.toString());
         reject(oversized.toString());
         check(!GeminiClient.validModel("gemini-x/../attack"), "model path injection rejected");

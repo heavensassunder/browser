@@ -68,10 +68,11 @@ final class EntryPlan {
         }
     }
 
-    static final int MAX_ROWS = 500;
-    static final int MAX_COLUMNS = 40;
-    static final int MAX_CELLS = 4000;
-    static final int MAX_CELL_CHARS = 300;
+    static final int MAX_ROWS = 10000;
+    static final int MAX_COLUMNS = 256;
+    static final int MAX_CELLS = 50000;
+    static final int MAX_CELL_CHARS = 2000;
+    static final int MAX_TOTAL_CHARS = 2000000;
 
     private static final Pattern SHEET_NAME = Pattern.compile("[A-Za-z0-9 _&()'-]{1,31}");
     private static final Pattern CELL_REF = Pattern.compile("([A-Z]{1,3})([1-9][0-9]{0,6})");
@@ -84,6 +85,9 @@ final class EntryPlan {
     private final KeyNav.Strategy strategy;
     private final List<String> headings;
     private final List<List<Cell>> rows;
+    private final List<Cell> headingCells;
+    private final List<Cell> flatCells;
+    private final int characterCount;
 
     private EntryPlan(String sheetName, String startRef, int startRow, int startColumn,
                       KeyNav.Strategy strategy, List<String> headings, List<List<Cell>> rows) {
@@ -94,6 +98,23 @@ final class EntryPlan {
         this.strategy = strategy;
         this.headings = headings;
         this.rows = rows;
+        List<Cell> header = new ArrayList<>();
+        int count = 0;
+        for (int c = 0; c < headings.size(); c++) {
+            header.add(new Cell(cellRef(startColumn + c, startRow), Kind.TEXT, headings.get(c)));
+            count += headings.get(c).length();
+        }
+        for (List<Cell> row : rows) for (Cell cell : row) count += cell.value.length();
+        this.characterCount = count;
+        this.headingCells = Collections.unmodifiableList(header);
+        this.flatCells = Collections.unmodifiableList(new java.util.AbstractList<Cell>() {
+            @Override public int size() { return headings.size() * (rows.size() + 1); }
+            @Override public Cell get(int index) {
+                if (index < 0 || index >= size()) throw new IndexOutOfBoundsException();
+                return index < headings.size() ? headingCells.get(index)
+                        : rows.get(index / headings.size() - 1).get(index % headings.size());
+            }
+        });
     }
 
     /**
@@ -125,8 +146,10 @@ final class EntryPlan {
         int columns = headings.size();
 
         String headingSanitized;
+        long charCount = 0;
         for (int i = 0; i < columns; i++) {
             headingSanitized = textOf(headings.get(i), "heading " + (i + 1));
+            charCount += headingSanitized.length();
             if (headingSanitized.length() > MAX_CELL_CHARS) {
                 throw new IllegalArgumentException("Heading " + (i + 1) + " is longer than " + MAX_CELL_CHARS + " characters.");
             }
@@ -153,7 +176,10 @@ final class EntryPlan {
             List<Cell> cells = new ArrayList<>();
             for (int c = 0; c < columns; c++) {
                 String ref = cellRef(startColumn + c, startRow + 1 + r);
-                cells.add(cell(ref, rowKinds.get(c), values.get(c)));
+                Cell next = cell(ref, rowKinds.get(c), values.get(c));
+                charCount += next.value.length();
+                if (charCount > MAX_TOTAL_CHARS) throw new IllegalArgumentException("The plan exceeds " + MAX_TOTAL_CHARS + " characters; split it into smaller plans.");
+                cells.add(next);
             }
             rows.add(Collections.unmodifiableList(cells));
         }
@@ -358,28 +384,10 @@ final class EntryPlan {
 
     int rowCount() { return rows.size(); }
 
-    /** Heading cells, written across the start row. */
-    List<Cell> headingCells() {
-        List<Cell> cells = new ArrayList<>();
-        for (int c = 0; c < headings.size(); c++) {
-            cells.add(new Cell(cellRef(startColumn + c, startRow), Kind.TEXT, headings.get(c)));
-        }
-        return cells;
-    }
-
-    /** Everything the app intends to type, in order. Used by the preview and the tests. */
-    List<Cell> allCells() {
-        List<Cell> cells = new ArrayList<>(headingCells());
-        for (List<Cell> row : rows) cells.addAll(row);
-        return cells;
-    }
-
-    /** Total keystrokes if every value were typed one character at a time. */
-    int totalCharacters() {
-        int total = 0;
-        for (Cell cell : allCells()) total += cell.typed().length();
-        return total;
-    }
+    /** Heading cells and all cells are immutable views, not copied for every progress update. */
+    List<Cell> headingCells() { return headingCells; }
+    List<Cell> allCells() { return flatCells; }
+    int totalCharacters() { return characterCount; }
 
     /**
      * The movement between cells for the chosen strategy, in order. Returned so the
@@ -395,55 +403,29 @@ final class EntryPlan {
      */
     List<Move> traversal() {
         List<Move> moves = new ArrayList<>();
-        List<Cell> cells = allCells();
-        if (cells.isEmpty()) return moves;
-
-        int headingCount = headings.size();
-        for (int i = 0; i < cells.size() - 1; i++) {
-            Cell current = cells.get(i);
-            Cell next = cells.get(i + 1);
-            boolean sameRow = rowOf(current) == rowOf(next);
-            if (sameRow) {
-                KeyNav.Step step = strategy.betweenColumns();
-                if (step == null) throw new IllegalStateException("This strategy cannot move across columns.");
-                moves.add(new Move(step.key, step.times, "next cell in the row"));
-            } else {
-                List<KeyNav.Step> steps = strategy.rowBreak(headingCount);
-                if (steps.isEmpty()) throw new IllegalStateException("This strategy cannot move to the next row.");
-                for (KeyNav.Step step : steps) moves.add(new Move(step.key, step.times, "next row"));
-            }
-        }
+        for (List<Move> gap : gaps()) moves.addAll(gap);
         return moves;
     }
 
-    /**
-     * Navigation grouped per cell transition: one inner list per gap between
-     * consecutive cells, holding every Move needed to cross that gap. This is the
-     * structure the entry engine walks, so a multi-key row break can never be
-     * mistaken for a single press.
-     */
+    /** Lazy gap view: a large plan does not allocate a list for every transition. */
     List<List<Move>> gaps() {
-        List<Move> flat = traversal();
-        List<List<Move>> grouped = new ArrayList<>();
-        if (flat.isEmpty()) return grouped;
-
-        List<Cell> cells = allCells();
-        int cursor = 0;
-        for (int i = 0; i < cells.size() - 1; i++) {
-            boolean sameRow = rowOf(cells.get(i)) == rowOf(cells.get(i + 1));
-            List<Move> gap = new ArrayList<>();
-            if (sameRow) {
-                gap.add(flat.get(cursor++));
-            } else {
-                // A row break is either (ENTER) or (ENTER, LEFT...) depending on width.
-                gap.add(flat.get(cursor++));
-                if (cursor < flat.size() && flat.get(cursor).key == KeyNav.Key.LEFT) {
-                    gap.add(flat.get(cursor++));
-                }
+        final int count = allCells().size() - 1;
+        final KeyNav.Step step = columns() > 1 ? strategy.betweenColumns() : null;
+        if (columns() > 1 && step == null) throw new IllegalStateException("This strategy cannot move across columns.");
+        final List<Move> across = step == null ? Collections.<Move>emptyList()
+                : Collections.singletonList(new Move(step.key, step.times, "next cell in the row"));
+        List<Move> transitions = new ArrayList<>();
+        for (KeyNav.Step move : strategy.rowBreak(columns())) transitions.add(new Move(move.key, move.times, "next row"));
+        final List<Move> down = Collections.unmodifiableList(transitions);
+        return Collections.unmodifiableList(new java.util.AbstractList<List<Move>>() {
+            @Override public int size() { return count; }
+            @Override public List<Move> get(int index) {
+                if (index < 0 || index >= count) throw new IndexOutOfBoundsException();
+                if ((index + 1) % columns() != 0) return across;
+                if (down.isEmpty()) throw new IllegalStateException("This strategy cannot move to the next row.");
+                return down;
             }
-            grouped.add(java.util.Collections.unmodifiableList(gap));
-        }
-        return grouped;
+        });
     }
 
     /** What the app says it will do, in words, before the user starts. */
@@ -454,7 +436,4 @@ final class EntryPlan {
                 + " plus a heading row. " + strategy.description();
     }
 
-    private static int rowOf(Cell cell) {
-        return Integer.parseInt(cell.ref.replaceAll("[A-Z]", ""));
-    }
 }

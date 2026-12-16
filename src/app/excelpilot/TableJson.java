@@ -22,7 +22,8 @@ final class TableJson {
     }
     static TableModel decode(JSONObject obj) throws JSONException {
         JSONArray heads = obj.getJSONArray("headings"), rows = obj.getJSONArray("rows");
-        if (heads.length() < 1 || heads.length() > TableModel.MAX_UI_COLUMNS || rows.length() > TableModel.MAX_UI_ROWS)
+        if (heads.length() < 1 || heads.length() > TableModel.MAX_UI_COLUMNS || rows.length() > TableModel.MAX_UI_ROWS
+                || (long)heads.length() * (rows.length() + 1) > EntryPlan.MAX_CELLS)
             throw new JSONException("Table dimensions exceed the editor limits.");
         TableModel table = new TableModel(); table.removeRow();
         while (table.headings.size() < heads.length()) table.addColumn();

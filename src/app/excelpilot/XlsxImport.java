@@ -20,23 +20,26 @@ import org.xml.sax.helpers.DefaultHandler;
 
 /** Bounded, offline OOXML value import. It never evaluates formulas or opens external links. */
 final class XlsxImport {
-    private static final int MAX_COMPRESSED = 16 * 1024 * 1024;
-    private static final int MAX_UNCOMPRESSED = 16 * 1024 * 1024;
-    private static final int MAX_ENTRIES = 3000;
+    private static final int MAX_COMPRESSED = 128 * 1024 * 1024;
+    private static final int MAX_UNCOMPRESSED = 512 * 1024 * 1024;
+    private static final int MAX_PART = 32 * 1024 * 1024;
+    private static final int MAX_ENTRIES = 20000;
     private XlsxImport() {}
 
     static final class Sheet {
         final String name, path, state;
         Sheet(String name, String path, String state) { this.name = name; this.path = path; this.state = state; }
     }
+    interface Source { InputStream open() throws IOException; }
     static final class Workbook {
         final List<Sheet> sheets;
-        private final Map<String, byte[]> parts;
-        Workbook(List<Sheet> sheets, Map<String, byte[]> parts) { this.sheets = sheets; this.parts = parts; }
+        private final Source source;
+        Workbook(List<Sheet> sheets, Source source) { this.sheets = sheets; this.source = source; }
         Result readSheet(int index) throws Exception {
             if (index < 0 || index >= sheets.size()) throw new IOException("Select a worksheet.");
-            List<String> strings = readSharedStrings(parts.get("xl/sharedStrings.xml"));
             Sheet sheet = sheets.get(index);
+            Map<String, byte[]> parts = readParts(source, sheet.path);
+            List<String> strings = readSharedStrings(parts.get("xl/sharedStrings.xml"));
             byte[] xml = parts.get(sheet.path);
             if (xml == null) throw new IOException("Worksheet data is missing from this file.");
             SheetReader reader = new SheetReader(strings);
@@ -53,39 +56,49 @@ final class XlsxImport {
             this.sheetName = sheetName; this.startRef = startRef; this.table = table; this.blankCells = blankCells; this.merged = merged;
         }
     }
-    static Workbook open(InputStream source) throws Exception {
-        Map<String, byte[]> parts = new HashMap<>();
-        int entries = 0, total = 0;
-        try (ZipInputStream zip = new ZipInputStream(new LimitedInputStream(source, MAX_COMPRESSED))) {
-            ZipEntry entry;
-            byte[] buffer = new byte[8192];
-            while ((entry = zip.getNextEntry()) != null) {
-                if (++entries > MAX_ENTRIES) throw new IOException("The workbook contains too many files.");
-                String name = entry.getName();
-                boolean keep = name.equals("xl/workbook.xml") || name.equals("xl/_rels/workbook.xml.rels")
-                        || name.equals("xl/sharedStrings.xml") || (name.startsWith("xl/worksheets/") && name.endsWith(".xml"));
-                ByteArrayOutputStream bytes = keep ? new ByteArrayOutputStream() : null;
-                int n;
-                while ((n = zip.read(buffer)) != -1) {
-                    total += n;
-                    if (total > MAX_UNCOMPRESSED) throw new IOException("The workbook is too large to import.");
-                    if (keep) bytes.write(buffer, 0, n);
-                }
-                if (keep && parts.put(name, bytes.toByteArray()) != null) throw new IOException("Duplicate workbook entries are not supported.");
-                zip.closeEntry();
-            }
-        }
+    static Workbook open(Source source) throws Exception {
+        Map<String, byte[]> parts = readParts(source, null);
         byte[] workbook = parts.get("xl/workbook.xml"), rels = parts.get("xl/_rels/workbook.xml.rels");
         if (workbook == null || rels == null) throw new IOException("Not a supported .xlsx workbook (encrypted and .xls files are not supported).");
         RelationshipReader relationships = new RelationshipReader(); parse(rels, relationships);
         WorkbookReader reader = new WorkbookReader(relationships.targets); parse(workbook, reader);
         if (reader.sheets.isEmpty()) throw new IOException("No readable worksheets were found.");
-        return new Workbook(reader.sheets, parts);
+        return new Workbook(reader.sheets, source);
+    }
+    /** Only metadata, or the chosen sheet plus its shared strings, is held in memory. */
+    private static Map<String, byte[]> readParts(Source source, String selected) throws Exception {
+        Map<String, byte[]> parts = new HashMap<>();
+        int entries = 0; long total = 0;
+        InputStream input = source.open();
+        if (input == null) throw new IOException("The selected file could not be opened.");
+        try (ZipInputStream zip = new ZipInputStream(new LimitedInputStream(input, MAX_COMPRESSED))) {
+            ZipEntry entry; byte[] buffer = new byte[8192];
+            while ((entry = zip.getNextEntry()) != null) {
+                if (++entries > MAX_ENTRIES) throw new IOException("The workbook contains too many files.");
+                String name = entry.getName();
+                boolean keep = selected == null
+                        ? name.equals("xl/workbook.xml") || name.equals("xl/_rels/workbook.xml.rels")
+                        : name.equals("xl/sharedStrings.xml") || name.equals(selected);
+                ByteArrayOutputStream bytes = keep ? new ByteArrayOutputStream() : null;
+                int n;
+                while ((n = zip.read(buffer)) != -1) {
+                    total += n;
+                    if (total > MAX_UNCOMPRESSED) throw new IOException("The expanded workbook exceeds 512 MiB.");
+                    if (keep) {
+                        if (bytes.size() + n > MAX_PART) throw new IOException("A selected worksheet or shared strings exceeds 32 MiB.");
+                        bytes.write(buffer, 0, n);
+                    }
+                }
+                if (keep && parts.put(name, bytes.toByteArray()) != null) throw new IOException("Duplicate workbook entries are not supported.");
+                zip.closeEntry();
+            }
+        }
+        return parts;
     }
     private static final class LimitedInputStream extends java.io.FilterInputStream {
         private final long limit; private long count;
         LimitedInputStream(InputStream in, long limit) { super(in); this.limit = limit; }
-        private void add(long n) throws IOException { if (n > 0 && (count += n) > limit) throw new IOException("The workbook exceeds the 16 MB file limit."); }
+        private void add(long n) throws IOException { if (n > 0 && (count += n) > limit) throw new IOException("The workbook exceeds the 128 MiB file limit."); }
         @Override public int read() throws IOException { int b = in.read(); if (b >= 0) add(1); return b; }
         @Override public int read(byte[] b, int off, int len) throws IOException { int n = in.read(b, off, len); add(n); return n; }
     }
@@ -167,7 +180,7 @@ final class XlsxImport {
             if (id == null) id = a.getValue("http://purl.oclc.org/ooxml/officeDocument/relationships", "id");
             String path = targets.get(id);
             if (name != null && path != null) {
-                if (sheets.size() >= 200) throw new SAXException("Too many worksheets.");
+                if (sheets.size() >= 10000) throw new SAXException("The workbook contains more than 10,000 worksheets.");
                 sheets.add(new Sheet(name, path, attr(a, "state")));
             }
         }
@@ -199,6 +212,7 @@ final class XlsxImport {
     private static final class SheetReader extends DefaultHandler {
         final List<String> strings; final Map<String, Value> cells = new HashMap<>();
         int minRow = Integer.MAX_VALUE, minCol = Integer.MAX_VALUE, maxRow, maxCol;
+        long charCount;
         String ref, type, formulaType; StringBuilder value, inline, formula; String current; int phonetic; boolean merged;
         SheetReader(List<String> strings) { this.strings = strings; }
         @Override public void startElement(String uri, String local, String q, Attributes a) throws SAXException {
@@ -244,12 +258,15 @@ final class XlsxImport {
             else throw new IOException("Unsupported cell type: " + type);
             if (text.isEmpty()) return; // formatted empty cells are not part of the used bounds
             if (text.length() > EntryPlan.MAX_CELL_CHARS || text.indexOf('\n') >= 0 || text.indexOf('\r') >= 0 || text.indexOf('\t') >= 0)
-                throw new IOException("A cell contains a line break, tab, or more than 300 characters; edit it before importing.");
+                throw new IOException("A cell contains a line break, tab, or more than 2,000 characters; edit it before importing.");
             String normalized = EntryPlan.cellRef(col, row);
             if (cells.put(normalized, new Value(text, isFormula)) != null) throw new IOException("Duplicate cell coordinates are not supported.");
+            charCount += text.length();
+            if (charCount > EntryPlan.MAX_TOTAL_CHARS) throw new IOException("The selected worksheet exceeds 2 million characters; split it into smaller plans.");
             minRow = Math.min(minRow, row); maxRow = Math.max(maxRow, row); minCol = Math.min(minCol, col); maxCol = Math.max(maxCol, col);
-            if (maxCol - minCol + 1 > TableModel.MAX_UI_COLUMNS || maxRow - minRow > TableModel.MAX_UI_ROWS)
-                throw new IOException("The used range exceeds 12 columns or 101 rows. Import a smaller sheet.");
+            if (maxCol - minCol + 1 > TableModel.MAX_UI_COLUMNS || maxRow - minRow > TableModel.MAX_UI_ROWS
+                    || (long)(maxCol - minCol + 1) * (maxRow - minRow + 1) > EntryPlan.MAX_CELLS)
+                throw new IOException("The used range exceeds the worksheet safety limits (10,001 rows, 256 columns, 50,000 cells). Split it into smaller sheets.");
         }
         Result result(String name) throws IOException {
             if (cells.isEmpty()) throw new IOException("This worksheet has no non-empty cells.");

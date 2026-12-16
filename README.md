@@ -170,8 +170,8 @@ exists because that question can only be answered on your tablet.
 
 1. Enter a worksheet and start cell. Use **+ Row**, **− Row**, **+ Column** and **− Column**
    to edit the table (removal affects the last row or column). Swipe horizontally for more
-   columns. The editor supports up to 100 data rows and 12 columns. All cells must have values.
-2. Check **Formula** only for a formula you intend to type, beginning with `=`. Text that starts
+   columns. The editor pages through up to 10,000 data rows and 256 columns, subject to a 50,000-cell total. All cells must have values.
+2. Check **fx** only for a formula you intend to type, beginning with `=`. Text that starts
    with `=` is rejected. No formula is calculated by ExcelPilot. Starter templates contain example
    values; the invoice's example total refers to the first data row based on the start cell when
    the template is inserted. Update it if the start cell or rows change, and review every formula.
@@ -216,8 +216,13 @@ must select that worksheet and cell yourself on the PC: ExcelPilot cannot contro
 
 The first used row is treated as headings; it cannot contain formulas. Blank cells within the
 used range appear blank and must be filled before entry: the app will not clear existing target
-cells. The editor supports at most 12 columns and 100 data rows, with up to 300 characters per
-cell. Workbooks are limited to 16 MiB compressed and 16 MiB uncompressed. Encrypted workbooks,
+cells. Each selected worksheet is limited to 10,000 data rows plus headings, 256 columns, 50,000
+cells, 2,000 characters per cell and 2 million characters total. Workbooks are limited to 128 MiB
+compressed ZIP stream, 512 MiB expanded, 20,000 ZIP entries, and 32 MiB per selected XML part; shared
+strings are limited to 200,000. Large files can still exceed the tablet’s available memory. Only one
+worksheet is loaded per plan. Named drafts have an 8-million-character serialized size limit;
+large workspaces are not automatically restored after activity recreation, so save a draft.
+Gemini generation has separate smaller limits. Encrypted workbooks,
 old `.xls` files, Excel error cells, shared/array formulas and formulas in the heading row are
 not supported. Ordinary formula text is imported explicitly as a formula; formulas retain their
 original references if you change the start cell, and ExcelPilot does not calculate them. Some

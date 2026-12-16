@@ -37,6 +37,8 @@ public final class ExcelPilotIme extends InputMethodService {
     private EntrySession session;
     private volatile InputConnection connection;
     private boolean ownEditor;
+    private boolean loading;
+    private int inputEpoch, loadToken;
 
     @Override public View onCreateInputView() {
         float density = getResources().getDisplayMetrics().density;
@@ -194,26 +196,45 @@ public final class ExcelPilotIme extends InputMethodService {
                     + "Nothing will be sent from here.");
             return;
         }
-        EntryPlan plan = PendingSpec.load(this);
-        if (plan == null) {
+        if (loading || session != null) return;
+        loading = true;
+        final int token = ++loadToken, epoch = inputEpoch;
+        setControls(false, false, false);
+        status.setText("Loading the reviewed plan. Nothing has been sent.");
+        new Thread(() -> {
+            PendingSpec.Prepared prepared = PendingSpec.read(this);
+            main.post(() -> {
+                if (token != loadToken) return;
+                loading = false;
+                if (epoch != inputEpoch || ownEditor || connection == null || getCurrentInputConnection() == null) {
+                    status.setText("The focused field changed while loading. Focus the Bluetooth Keyboard field and try again.");
+                    setControls(!ownEditor && connection != null && PendingSpec.isReady(this), false, false);
+                    return;
+                }
+                startPrepared(prepared);
+            });
+        }, "Load reviewed plan").start();
+    }
+
+    private void startPrepared(PendingSpec.Prepared prepared) {
+        if (prepared == null) {
             status.setText("The prepared plan could not be loaded, so nothing was sent.");
+            setControls(!ownEditor && PendingSpec.isReady(this), false, false);
             return;
         }
+        EntryPlan plan = prepared.plan;
         if (plan.columns() > 1 && !getSharedPreferences("excelpilot.probe", MODE_PRIVATE)
                 .getBoolean("probe.sequence.v1", false)) {
             status.setText("Multi-column row transition is not confirmed. Nothing was sent; verify it in the app settings.");
-            return;
+            setControls(true, false, false); return;
         }
-        currentLab = PendingSpec.isLab(this) ? PendingSpec.lab(this) : null;
-        if (PendingSpec.isLab(this) && currentLab == null) {
-            status.setText("Prepared Lab Mode settings are invalid; prepare again. Nothing was sent."); return;
-        }
+        currentLab = prepared.lab;
         if (currentLab != null && currentLab.typoPercent > 0
                 && !getSharedPreferences("excelpilot.probe", MODE_PRIVATE).getBoolean("lab.backspace.v1", false)) {
-            status.setText("Test and confirm Backspace in Lab settings before starting typos. Nothing was sent."); return;
+            status.setText("Test and confirm Backspace in Lab settings before starting typos. Nothing was sent."); setControls(true, false, false); return;
         }
-        currentTiming = currentLab == null ? PendingSpec.timing(this, plan) : null;
-        if (currentLab == null && currentTiming == null) { status.setText("Prepared timing is invalid; review and prepare again. Nothing was sent."); return; }
+        currentTiming = currentLab == null ? prepared.timing : null;
+        if (currentLab == null && currentTiming == null) { status.setText("Prepared timing is invalid; review and prepare again. Nothing was sent."); setControls(true, false, false); return; }
         session = currentLab == null
                 ? new EntrySession(plan, currentTiming, new Bridge(), progress -> main.post(() -> render(progress)))
                 : new EntrySession(plan, currentLab, new Bridge(), progress -> main.post(() -> render(progress)));
@@ -300,13 +321,14 @@ public final class ExcelPilotIme extends InputMethodService {
 
     @Override public void onStartInput(android.view.inputmethod.EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
+        inputEpoch++;
         connection = getCurrentInputConnection();
         ownEditor = info != null && getPackageName().equals(info.packageName);
     }
 
     @Override public void onStartInputView(android.view.inputmethod.EditorInfo info, boolean restarting) {
         super.onStartInputView(info, restarting);
-        if (session == null && start != null) {
+        if (session == null && !loading && start != null) {
             boolean ready = PendingSpec.isReady(this);
             if (progressBar != null) progressBar.setProgress(0);
             setControls(ready && !ownEditor, false, false);
@@ -315,16 +337,19 @@ public final class ExcelPilotIme extends InputMethodService {
     }
 
     @Override public void onFinishInput() {
+        inputEpoch++;
         connection = null;
         super.onFinishInput();
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
+        loadToken++; loading = false;
         if (session != null) session.stop();
         super.onFinishInputView(finishingInput);
     }
 
     @Override public void onDestroy() {
+        loadToken++; loading = false;
         if (session != null) session.stop();
         setKeepScreenOn(false);
         connection = null;

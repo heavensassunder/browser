@@ -28,11 +28,14 @@ final class XlsxImportTest {
         }
         return output.toByteArray();
     }
+    private static byte[] workbookUnchecked(String sheet, String shared) throws java.io.IOException {
+        try { return workbook(sheet, shared); } catch (Exception error) { throw new java.io.IOException(error); }
+    }
     private static void part(ZipOutputStream zip, String name, String xml) throws Exception {
         zip.putNextEntry(new ZipEntry(name)); zip.write(xml.getBytes(StandardCharsets.UTF_8)); zip.closeEntry();
     }
     private static void reject(String sheet) throws Exception {
-        try { XlsxImport.open(new ByteArrayInputStream(workbook(sheet, STRINGS))).readSheet(0); }
+        try { XlsxImport.open(() -> new ByteArrayInputStream(workbookUnchecked(sheet, STRINGS))).readSheet(0); }
         catch (Exception expected) { return; }
         throw new AssertionError("unsupported sheet was accepted");
     }
@@ -41,7 +44,7 @@ final class XlsxImportTest {
                 + "<row r=\"2\"><c r=\"B2\" t=\"s\"><v>0</v></c><c r=\"C2\" t=\"s\"><v>1</v></c></row>"
                 + "<row r=\"3\"><c r=\"B3\" t=\"s\"><v>2</v></c><c r=\"C3\"><f>1+2</f><v>3</v></c></row>"
                 + "<row r=\"4\"><c r=\"C4\" t=\"b\"><v>1</v></c></row></sheetData><mergeCells><mergeCell ref=\"B5:C5\"/></mergeCells></worksheet>";
-        XlsxImport.Workbook workbook = XlsxImport.open(new ByteArrayInputStream(workbook(sheet, STRINGS)));
+        XlsxImport.Workbook workbook = XlsxImport.open(() -> new ByteArrayInputStream(workbookUnchecked(sheet, STRINGS)));
         check(workbook.sheets.size() == 2 && workbook.sheets.get(1).name.equals("Other"), "worksheet selection");
         XlsxImport.Result result = workbook.readSheet(0);
         check(result.sheetName.equals("Expenses") && result.startRef.equals("B2"), "sheet and start position");
@@ -59,19 +62,27 @@ final class XlsxImportTest {
         reject(NS + "<sheetData><row><c r=\"A1\" t=\"s\"><v>999</v></c></row></sheetData></worksheet>");
         reject(NS + "<sheetData><row><c r=\"A1\" t=\"inlineStr\"><is><t>A</t></is></c><c r=\"A1\" t=\"inlineStr\"><is><t>B</t></is></c></row></sheetData></worksheet>");
         reject(NS + "<sheetData><row><c t=\"inlineStr\"><is><t>missing ref</t></is></c></row></sheetData></worksheet>");
-        reject(NS + "<sheetData><row><c r=\"A1\" t=\"inlineStr\"><is><t>A</t></is></c><c r=\"N1\" t=\"inlineStr\"><is><t>B</t></is></c></row></sheetData></worksheet>");
+        reject(NS + "<sheetData><row><c r=\"A1\" t=\"inlineStr\"><is><t>A</t></is></c><c r=\"IW1\" t=\"inlineStr\"><is><t>B</t></is></c></row></sheetData></worksheet>");
         reject("<!DOCTYPE worksheet [<!ENTITY xxe SYSTEM 'file:///etc/passwd'>]>" + NS + "<sheetData><row><c r=\"A1\" t=\"inlineStr\"><is><t>&xxe;</t></is></c></row></sheetData></worksheet>");
-        check(EntryPlan.parseCellRef("A1048576")[0] == 1048576, "last Excel row supported");
-        ByteArrayOutputStream oversized = new ByteArrayOutputStream();
-        try (ZipOutputStream zip = new ZipOutputStream(oversized)) {
-            zip.putNextEntry(new ZipEntry("xl/worksheets/sheet1.xml"));
-            byte[] chunk = new byte[8192];
-            for (int i = 0; i < 2049; i++) zip.write(chunk); // just over 16 MiB, but compresses well
-            zip.closeEntry();
+        StringBuilder large = new StringBuilder(NS + "<sheetData>");
+        for (int r = 1; r <= 141; r++) {
+            large.append("<row>");
+            for (int c = 1; c <= 14; c++) large.append("<c r=\"").append(EntryPlan.cellRef(c, r))
+                    .append("\" t=\"inlineStr\"><is><t>value</t></is></c>");
+            large.append("</row>");
         }
-        try { XlsxImport.open(new ByteArrayInputStream(oversized.toByteArray())); throw new AssertionError("zip expansion limit not enforced"); }
-        catch (java.io.IOException expected) { check(expected.getMessage().contains("too large"), "clear size error"); }
-        try { XlsxImport.open(new ByteArrayInputStream("not a workbook".getBytes(StandardCharsets.UTF_8))); throw new AssertionError("invalid file accepted"); }
+        large.append("</sheetData></worksheet>");
+        byte[] bigBytes = workbook(large.toString(), null);
+        XlsxImport.Result big = XlsxImport.open(() -> new ByteArrayInputStream(bigBytes)).readSheet(0);
+        check(big.table.headings.size() == 14 && big.table.values.size() == 140, "larger worksheet imported");
+        EntryPlan bigPlan = big.table.build("Expenses", "A1", true);
+        check(bigPlan.allCells().size() == 1974 && bigPlan.allCells().get(14).ref.equals("A2")
+                && bigPlan.allCells().get(1973).ref.equals("N141"), "large lazy cell traversal");
+        check(bigPlan.gaps().size() == 1973 && bigPlan.gaps().get(13).size() > 0, "large lazy navigation");
+        int pages = PlanReview.pageCount(bigPlan);
+        check(pages == 33 && PlanReview.page(bigPlan, "", pages - 1).contains("N141"), "large paginated review");
+        check(EntryPlan.parseCellRef("A1048576")[0] == 1048576, "last Excel row supported");
+        try { XlsxImport.open(() -> new ByteArrayInputStream("not a workbook".getBytes(StandardCharsets.UTF_8))); throw new AssertionError("invalid file accepted"); }
         catch (java.io.IOException expected) { }
     }
 }

@@ -18,7 +18,8 @@ core="src/app/excelpilot/KeyNav.java
       src/app/excelpilot/TableModel.java
       src/app/excelpilot/TimingProfile.java
       src/app/excelpilot/LabProfile.java
-      src/app/excelpilot/XlsxImport.java"
+      src/app/excelpilot/XlsxImport.java
+      src/app/excelpilot/PlanReview.java"
 
 echo 'Compiling the pure-Java core…'
 javac -encoding UTF-8 -source 1.8 -target 1.8 -Xlint:-options \

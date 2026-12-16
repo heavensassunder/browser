@@ -7,7 +7,6 @@ import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.net.Uri;
-import java.io.InputStream;
 import android.provider.Settings;
 import android.view.View;
 import android.view.inputmethod.InputMethodManager;
@@ -505,24 +504,9 @@ public final class MainActivity extends Activity {
                             .append("; varied timing: ").append(timing.varied ? "on" : "off")
                             .append(". No typos are inserted.");
                 }
-                preview.append("\n\nKeep the keyboard visible and device awake.\n\nPlanned cells and navigation:\n");
-                final LabProfile selectedLab = lab;
-                List<EntryPlan.Cell> cells = plan.allCells(); List<List<EntryPlan.Move>> gaps = plan.gaps();
-                for (int i = 0; i < cells.size(); i++) {
-                    EntryPlan.Cell cell = cells.get(i);
-                    preview.append(cell.ref).append(" [").append(cell.kind).append("]: ").append(cell.typed()).append("\n");
-                    if (i < gaps.size()) for (EntryPlan.Move move : gaps.get(i)) preview.append("  → ").append(move).append("\n");
-                }
-                preview.append("  → Enter (commit last cell)\n\nManually select the worksheet and start cell. "
-                        + "ExcelPilot cannot verify focus, target contents or acceptance. Existing values may be overwritten. "
-                        + "Stop cannot undo. Formulas are not calculated by this app.\n\n"
-                        + "Confirm stores the plan privately until deleted or the run ends. Nothing is sent until Start.");
-                new AlertDialog.Builder(this).setTitle("Review and prepare").setMessage(preview.toString())
-                        .setNegativeButton("Cancel", null).setPositiveButton(useLab ? "Confirm Lab and prepare" : "Confirm and prepare", (d, w) -> {
-                            if (PendingSpec.save(this, plan, timing, selectedLab)) Toast.makeText(this,
-                                    "Prepared. Focus the Bluetooth Keyboard field and Excel starting cell, then press Start.", Toast.LENGTH_LONG).show();
-                            else Toast.makeText(this, "Could not save the plan; nothing new was prepared.", Toast.LENGTH_LONG).show();
-                        }).show();
+                preview.append("\n\nKeep the keyboard visible and device awake.");
+                showPlanReview(plan, preview.toString(), timing, lab);
+
             } catch (IllegalArgumentException invalid) {
                 new AlertDialog.Builder(this).setTitle("Check the plan").setMessage(invalid.getMessage()).setPositiveButton("OK", null).show();
             }
@@ -531,6 +515,47 @@ public final class MainActivity extends Activity {
             try { loadWorkspace(new JSONObject(workspaceSnapshot)); } catch (Exception ignored) { }
             workspaceSnapshot = null;
         }
+    }
+
+    private void showPlanReview(EntryPlan plan, String intro, TimingProfile timing, LabProfile lab) {
+        final int total = PlanReview.pageCount(plan);
+        final int[] page = {0};
+        final boolean[] opened = new boolean[total];
+        AlertDialog review = new AlertDialog.Builder(this).setTitle("Review and prepare")
+                .setMessage(PlanReview.page(plan, intro, 0)).setNegativeButton("Previous", null)
+                .setPositiveButton("Next page", null).setNeutralButton("Finish review", null).create();
+        review.show(); opened[0] = true;
+        Runnable update = () -> {
+            opened[page[0]] = true;
+            review.setMessage(PlanReview.page(plan, intro, page[0]));
+            review.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(page[0] > 0);
+            review.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(page[0] + 1 < total);
+        };
+        review.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> { if (page[0] > 0) { page[0]--; update.run(); } });
+        review.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> { if (page[0] + 1 < total) { page[0]++; update.run(); } });
+        review.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            int count = 0; for (boolean seen : opened) if (seen) count++;
+            String reminder = count < total ? "You opened " + count + " of " + total + " review pages. Return to inspect the rest, or explicitly confirm without opening them all.\n\n" : "";
+            new AlertDialog.Builder(this).setTitle(lab != null ? "Confirm Lab Mode?" : "Confirm this plan?")
+                    .setMessage(reminder + "The app cannot see Excel; existing values may be overwritten and Stop cannot undo changes. "
+                            + "Confirm stores this plan on the device. Nothing is sent until you press Start.")
+                    .setNegativeButton("Return to review", null)
+                    .setPositiveButton("Confirm and prepare", (d, w) -> {
+                        review.dismiss();
+                        AlertDialog busy = new AlertDialog.Builder(this).setTitle("Preparing plan")
+                                .setMessage("Saving the reviewed plan on this device…").setCancelable(false).show();
+                        new Thread(() -> {
+                            boolean saved = PendingSpec.save(this, plan, timing, lab);
+                            runOnUiThread(() -> {
+                                if (isDestroyed()) return;
+                                busy.dismiss();
+                                Toast.makeText(this, saved ? "Prepared. Focus the Bluetooth Keyboard field and Excel starting cell, then press Start."
+                                        : "Could not save the plan; nothing new was prepared.", Toast.LENGTH_LONG).show();
+                            });
+                        }, "Save reviewed plan").start();
+                    }).show();
+        });
+        update.run();
     }
 
     private void chooseWorkbook() {
@@ -555,9 +580,7 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null).show();
         new Thread(() -> {
             try {
-                InputStream input = getContentResolver().openInputStream(uri);
-                if (input == null) throw new java.io.IOException("The selected file could not be opened.");
-                XlsxImport.Workbook workbook = XlsxImport.open(input);
+                XlsxImport.Workbook workbook = XlsxImport.open(() -> getContentResolver().openInputStream(uri));
                 runOnUiThread(() -> {
                     if (isDestroyed() || !busy.isShowing()) return;
                     busy.dismiss(); chooseWorksheet(workbook);
@@ -653,7 +676,7 @@ public final class MainActivity extends Activity {
             Runnable save = () -> {
                 try {
                     JSONObject data = snapshotWorkspace();
-                    if (data.toString().length() > 1000000 || !new DraftStore(this).save(n, data)) throw new Exception();
+                    if (data.toString().length() > 8000000 || !new DraftStore(this).save(n, data)) throw new Exception();
                     dialog.dismiss(); Toast.makeText(this, "Draft saved on this device.", Toast.LENGTH_SHORT).show();
                 } catch (Exception error) { Toast.makeText(this, "Could not save the draft.", Toast.LENGTH_LONG).show(); }
             };

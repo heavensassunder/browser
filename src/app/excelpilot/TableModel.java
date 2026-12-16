@@ -5,15 +5,16 @@ import java.util.List;
 
 /** Editable table state; incomplete drafts are allowed until review. */
 final class TableModel {
-    static final int MAX_UI_COLUMNS = 12;
-    static final int MAX_UI_ROWS = 100;
+    static final int MAX_UI_COLUMNS = EntryPlan.MAX_COLUMNS;
+    static final int MAX_UI_ROWS = EntryPlan.MAX_ROWS;
     final List<String> headings = new ArrayList<>();
     final List<List<String>> values = new ArrayList<>();
     final List<List<Boolean>> formulas = new ArrayList<>();
 
     TableModel() { addColumn(); addRow(); }
     void addColumn() {
-        if (headings.size() >= MAX_UI_COLUMNS) throw new IllegalArgumentException("Maximum 12 columns in the table editor.");
+        if (headings.size() >= MAX_UI_COLUMNS) throw new IllegalArgumentException("Maximum " + MAX_UI_COLUMNS + " columns in the table editor.");
+        if ((long)(headings.size() + 1) * (values.size() + 1) > EntryPlan.MAX_CELLS) throw new IllegalArgumentException("Table exceeds " + EntryPlan.MAX_CELLS + " cells.");
         headings.add("");
         for (int r = 0; r < values.size(); r++) { values.get(r).add(""); formulas.get(r).add(false); }
     }
@@ -23,7 +24,8 @@ final class TableModel {
         for (int r = 0; r < values.size(); r++) { values.get(r).remove(c); formulas.get(r).remove(c); }
     }
     void addRow() {
-        if (values.size() >= MAX_UI_ROWS) throw new IllegalArgumentException("Maximum 100 data rows in the table editor.");
+        if (values.size() >= MAX_UI_ROWS) throw new IllegalArgumentException("Maximum " + MAX_UI_ROWS + " data rows in the table editor.");
+        if ((long)headings.size() * (values.size() + 2) > EntryPlan.MAX_CELLS) throw new IllegalArgumentException("Table exceeds " + EntryPlan.MAX_CELLS + " cells.");
         List<String> row = new ArrayList<>(); List<Boolean> kinds = new ArrayList<>();
         for (int c = 0; c < headings.size(); c++) { row.add(""); kinds.add(false); }
         values.add(row); formulas.add(kinds);
