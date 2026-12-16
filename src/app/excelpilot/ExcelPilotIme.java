@@ -41,6 +41,8 @@ public final class ExcelPilotIme extends InputMethodService {
     private int inputEpoch, loadToken, sessionGeneration;
     private boolean viewActive, resumeArmed, destroyed;
     private String inputPackage, runPackage, runToken;
+    private int inputFieldId;
+    private String pauseReason = "";
 
     @Override public View onCreateInputView() {
         float density = getResources().getDisplayMetrics().density;
@@ -274,7 +276,7 @@ public final class ExcelPilotIme extends InputMethodService {
             setControls(false, false, false); return;
         }
         runPackage = inputPackage;
-        resumeArmed = false;
+        resumeArmed = false; pauseReason = "";
         final int generation = ++sessionGeneration;
         java.util.function.Consumer<EntrySession.Progress> observer = progress -> main.post(() -> {
             if (generation == sessionGeneration) render(progress);
@@ -292,9 +294,13 @@ public final class ExcelPilotIme extends InputMethodService {
         return viewActive && !ownEditor && connection != null && inputPackage != null && inputPackage.equals(runPackage);
     }
 
-    private void pauseForFocusChange() {
+    private void pauseForFocusChange(String reason) {
         resumeArmed = false;
-        if (session != null) session.pause();
+        if (session != null) {
+            EntrySession.Phase phase = session.phase();
+            if (phase == EntrySession.Phase.TYPING || phase == EntrySession.Phase.COUNTDOWN) pauseReason = reason;
+            session.pause();
+        }
         setKeepScreenOn(false);
     }
 
@@ -316,9 +322,9 @@ public final class ExcelPilotIme extends InputMethodService {
                         + "Press Confirm resume only if it is safe to continue.");
                 return;
             }
-            resumeArmed = false; pause.setText("Pause"); setKeepScreenOn(true); session.resume();
+            resumeArmed = false; pauseReason = ""; pause.setText("Pause"); setKeepScreenOn(true); session.resume();
         } else {
-            resumeArmed = false; session.pause(); pause.setText("Resume");
+            resumeArmed = false; pauseReason = "Paused by you."; session.pause(); pause.setText("Resume");
         }
     }
 
@@ -346,7 +352,8 @@ public final class ExcelPilotIme extends InputMethodService {
                     .append(currentTiming.varied ? "on" : "off");
         }
         if (progress.phase == EntrySession.Phase.PAUSED) {
-            text.append("\nPaused. Return to the same Bluetooth app and confirm the Excel position before resuming.");
+            if (!pauseReason.isEmpty()) text.append("\n").append(pauseReason);
+            text.append("\nReturn to the same Bluetooth app and confirm the Excel position before resuming.");
             pause.setText(resumeArmed ? "Confirm resume" : "Resume");
             setControls(false, resumeTargetAvailable(), true);
         }
@@ -396,10 +403,19 @@ public final class ExcelPilotIme extends InputMethodService {
 
     @Override public void onStartInput(android.view.inputmethod.EditorInfo info, boolean restarting) {
         super.onStartInput(info, restarting);
-        if (session != null) pauseForFocusChange();
+        InputConnection next = getCurrentInputConnection();
+        String nextPackage = info == null ? null : info.packageName;
+        int nextFieldId = info == null ? 0 : info.fieldId;
+        boolean sameRestart = FocusTransition.isSameEditorRestart(restarting, viewActive,
+                inputPackage, inputFieldId, connection != null, nextPackage, nextFieldId, next != null);
+        if (session != null && !sameRestart) pauseForFocusChange("Paused automatically: the Android input target changed.");
+        else if (session != null && session.phase() == EntrySession.Phase.PAUSED) {
+            // Even a refresh of the same field invalidates a pending resume confirmation.
+            resumeArmed = false;
+            if (pause != null) pause.setText("Resume");
+        }
         inputEpoch++;
-        connection = getCurrentInputConnection();
-        inputPackage = info == null ? null : info.packageName;
+        connection = next; inputPackage = nextPackage; inputFieldId = nextFieldId;
         ownEditor = getPackageName().equals(inputPackage);
     }
 
@@ -418,14 +434,14 @@ public final class ExcelPilotIme extends InputMethodService {
     }
 
     @Override public void onFinishInput() {
-        pauseForFocusChange(); inputEpoch++;
-        connection = null; inputPackage = null;
+        pauseForFocusChange("Paused automatically: Android ended input in the field."); inputEpoch++;
+        connection = null; inputPackage = null; inputFieldId = 0;
         super.onFinishInput();
     }
 
     @Override public void onFinishInputView(boolean finishingInput) {
         viewActive = false; loadToken++; loading = false;
-        pauseForFocusChange();
+        pauseForFocusChange("Paused automatically: the keyboard was hidden or the input target changed.");
         super.onFinishInputView(finishingInput);
     }
 

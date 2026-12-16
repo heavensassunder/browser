@@ -193,7 +193,9 @@ exists because that question can only be answered on your tablet.
    field, switch to ExcelPilot, and press **Start**. There is a countdown and a progress dashboard.
    The keyboard shows estimated active time before starting and approximate time remaining during
    accurate entry (excluding manual pauses and an in-progress delay). Lab Mode is unpredictable.
-   Hiding the keyboard or changing focus pauses a live session. Return to the same Bluetooth app,
+   A same-editor Android input restart (for example after Enter clears the Bluetooth app's input)
+   does not pause the run. Hiding the keyboard or changing input target still pauses a live session;
+   the keyboard shows the reason. Return to the same Bluetooth app,
    check the connection and Excel's current cell and editing position, then press **Resume** and
    **Confirm resume**. The app cannot verify that position. Stopping cannot undo entered data.
    Android may kill the keyboard process, or a connection/key event may fail; those runs cannot be

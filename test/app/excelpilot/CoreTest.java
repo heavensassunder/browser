@@ -21,6 +21,7 @@ public final class CoreTest {
         cellReferences();
         traversalIsExact();
         navigationStrategiesStayHonest();
+        sameEditorRestartsDoNotPause();
         noInputBeforeStart();
         entryTypesEverything();
         repeatedValuesAndFinalEnter();
@@ -334,6 +335,43 @@ public final class CoreTest {
     }
 
     // ---------------------------------------------------------------- session
+
+    private static void sameEditorRestartsDoNotPause() throws Exception {
+        check(FocusTransition.isSameEditorRestart(true, true, "keyboard.app", 7, true, "keyboard.app", 7, true),
+                "same editor restart can continue");
+        check(FocusTransition.isSameEditorRestart(true, true, "keyboard.app", 0, true, "keyboard.app", 0, true),
+                "a valid field can have id zero");
+        check(!FocusTransition.isSameEditorRestart(false, true, "keyboard.app", 7, true, "keyboard.app", 7, true), "new session pauses");
+        check(!FocusTransition.isSameEditorRestart(true, false, "keyboard.app", 7, true, "keyboard.app", 7, true), "hidden keyboard pauses");
+        check(!FocusTransition.isSameEditorRestart(true, true, "keyboard.app", 7, true, "different.app", 7, true), "different app pauses");
+        check(!FocusTransition.isSameEditorRestart(true, true, "keyboard.app", 7, true, "keyboard.app", 8, true), "different field pauses");
+        check(!FocusTransition.isSameEditorRestart(true, true, "keyboard.app", 7, false, "keyboard.app", 7, true), "lost old connection pauses");
+        check(!FocusTransition.isSameEditorRestart(true, true, "keyboard.app", 7, true, "keyboard.app", 7, false), "missing new connection pauses");
+        check(!FocusTransition.isSameEditorRestart(true, true, null, 7, true, null, 7, true), "unknown editor pauses");
+
+        EntryPlan plan = EntryPlan.build("S", "A1", KeyNav.REAL_KEYS, Arrays.asList("A", "B"),
+                Arrays.asList(Arrays.asList("C", "D"), Arrays.asList("E", "F")),
+                Arrays.asList(Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT), Arrays.asList(EntryPlan.Kind.TEXT, EntryPlan.Kind.TEXT)));
+        Recorder recorder = new Recorder(); EntrySession[] session = new EntrySession[1];
+        AtomicInteger restarts = new AtomicInteger();
+        session[0] = new EntrySession(plan, 3.5, new EntrySession.Output() {
+            public boolean type(String text) { return recorder.type(text); }
+            public boolean press(KeyNav.Key key) {
+                if (key == KeyNav.Key.ENTER) {
+                    restarts.incrementAndGet();
+                    if (!FocusTransition.isSameEditorRestart(true, true, "keyboard.app", 7, true, "keyboard.app", 7, true)) session[0].pause();
+                }
+                return recorder.press(key);
+            }
+        }, p -> {}, (int ms) -> {});
+        session[0].start(); Thread runner = new Thread(session[0]); runner.start(); runner.join(10000);
+        if (runner.isAlive()) { session[0].stop(); runner.join(5000); throw new AssertionError("same-editor refresh paused a row transition"); }
+        check(session[0].phase() == EntrySession.Phase.COMPLETE && restarts.get() >= 2, "row refreshes finish");
+        check(recorder.typedTogether().equals("ABCDEF"), "row refresh preserves text without duplication");
+        check(recorder.keys.equals(Arrays.asList(KeyNav.Key.TAB, KeyNav.Key.ENTER, KeyNav.Key.LEFT,
+                KeyNav.Key.TAB, KeyNav.Key.ENTER, KeyNav.Key.LEFT, KeyNav.Key.TAB, KeyNav.Key.ENTER)),
+                "row refresh preserves the full navigation sequence");
+    }
 
     private static void noInputBeforeStart() {
         Recorder recorder = new Recorder();

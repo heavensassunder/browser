@@ -14,6 +14,7 @@ core="src/app/excelpilot/KeyNav.java
       src/app/excelpilot/EntryPlan.java
       src/app/excelpilot/EntrySession.java
       src/app/excelpilot/NavigationProbe.java
+      src/app/excelpilot/FocusTransition.java
       src/app/excelpilot/PlanInput.java
       src/app/excelpilot/TableModel.java
       src/app/excelpilot/TimingProfile.java
