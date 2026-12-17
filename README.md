@@ -166,6 +166,14 @@ exists because that question can only be answered on your tablet.
 
 ---
 
+## Wi-Fi connection test preview
+
+The separate **Connections, diagnostics & history** page includes a Wi-Fi PC connection test.
+The Windows component and setup are in `windows-companion/README.md`. This preview performs an
+explicitly pinned, one-time encrypted connectivity test only: it cannot transmit a worksheet or
+type into Windows. The full Wi-Fi typing route and Mouse Without Borders support are not implemented.
+Bluetooth remains unchanged as the typing route.
+
 ## Using the workspace
 
 1. Enter a worksheet and start cell. Use **+ Row**, **− Row**, **+ Column** and **− Column**

@@ -27,6 +27,8 @@
             <meta-data android:name="android.view.im" android:resource="@xml/method" />
         </service>
 
+        <activity android:name=".WifiTestActivity" android:exported="false" />
+
         <activity
             android:name=".MainActivity"
             android:exported="true"

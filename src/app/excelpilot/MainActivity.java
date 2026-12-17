@@ -466,8 +466,6 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "Gemini draft added to the table above. Review and edit it before preparing.", Toast.LENGTH_LONG).show();
             scroll.post(() -> scroll.smoothScrollTo(0, editor.getTop()));
         }, pace.getText().toString(), labMode.isChecked(), breaks.isChecked(), varied.isChecked()));
-        Button keys = new Button(this); keys.setText("Gemini key settings"); form.addView(keys);
-        keys.setOnClickListener(v -> gemini.settings());
         Button review = new Button(this); review.setText("Review plan"); form.addView(review);
         Button discard = new Button(this); discard.setText("Delete prepared plan");
         discard.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Discard prepared or interrupted run?")
@@ -475,21 +473,8 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("Cancel", null).setPositiveButton("Discard", (d, w) -> {
                     PendingSpec.clear(this); Toast.makeText(this, "Prepared plan discarded. Check Excel before starting a new plan.", Toast.LENGTH_LONG).show();
                 }).show()); form.addView(discard);
-        Button history = new Button(this); history.setText("Run history"); form.addView(history);
-        history.setOnClickListener(v -> {
-            String log = SessionLog.read(this);
-            new AlertDialog.Builder(this).setTitle("Local run history")
-                    .setMessage((log.isEmpty() ? "No runs recorded." : log) + "\nMetadata only: no spreadsheet content is recorded.")
-                    .setNegativeButton("Close", null).setPositiveButton("Delete history", (d, w) -> SessionLog.clear(this)).show();
-        });
-        Button settings = new Button(this); settings.setText("Navigation & keyboard settings"); form.addView(settings);
-        settings.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Navigation & keyboard")
-                .setItems(new String[]{"Verify multi-column row transition", "Individual key diagnostics", "Enable or switch keyboard", "Test Backspace for Lab typos"}, (d, which) -> {
-                    if (which == 0) showSequenceTest();
-                    else if (which == 1) { rememberWorkspace(); setContentView(buildUi()); loadProbe(); render(); }
-                    else if (which == 2) openImeSettings();
-                    else showBackspaceTest();
-                }).show());
+        Button tools = new Button(this); tools.setText("Connections, diagnostics & history"); form.addView(tools);
+        tools.setOnClickListener(v -> { rememberWorkspace(); showToolsPage(); });
         scroll.addView(form); setContentView(scroll);
         review.setOnClickListener(v -> {
             try {
@@ -558,6 +543,36 @@ public final class MainActivity extends Activity {
         breaks.setOnCheckedChangeListener((b, checked) -> scheduleAutosave());
         varied.setOnCheckedChangeListener((b, checked) -> scheduleAutosave());
         leaveTypos.setOnCheckedChangeListener((b, checked) -> scheduleAutosave());
+    }
+
+    /** Separate page for connection and diagnostic tools; the editable workspace stays intact. */
+    private void showToolsPage() {
+        ScrollView scroll = new ScrollView(this);
+        LinearLayout form = new LinearLayout(this); form.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(16); form.setPadding(pad, pad, pad, pad);
+        TextView title = new TextView(this); title.setText("Connections & tools"); title.setTextSize(24); form.addView(title);
+        TextView description = new TextView(this);
+        description.setText("Bluetooth remains the current typing route. Wi-Fi is a connection test only and cannot type yet."); form.addView(description);
+        Button back = new Button(this); back.setText("Back to workspace"); back.setOnClickListener(v -> showPlanScreen()); form.addView(back);
+        Button keys = new Button(this); keys.setText("Gemini key settings"); keys.setOnClickListener(v -> gemini.settings()); form.addView(keys);
+        Button history = new Button(this); history.setText("Run history"); form.addView(history);
+        history.setOnClickListener(v -> {
+            String log = SessionLog.read(this);
+            new AlertDialog.Builder(this).setTitle("Local run history")
+                    .setMessage((log.isEmpty() ? "No runs recorded." : log) + "\nMetadata only: no spreadsheet content is recorded.")
+                    .setNegativeButton("Close", null).setPositiveButton("Delete history", (d, w) -> SessionLog.clear(this)).show();
+        });
+        Button wifi = new Button(this); wifi.setText("Wi-Fi PC connection test (preview)"); form.addView(wifi);
+        wifi.setOnClickListener(v -> startActivity(new Intent(this, WifiTestActivity.class)));
+        Button settings = new Button(this); settings.setText("Navigation & keyboard settings"); form.addView(settings);
+        settings.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Navigation & keyboard")
+                .setItems(new String[]{"Verify multi-column row transition", "Individual key diagnostics", "Enable or switch keyboard", "Test Backspace for Lab typos"}, (d, which) -> {
+                    if (which == 0) showSequenceTest();
+                    else if (which == 1) { rememberWorkspace(); setContentView(buildUi()); loadProbe(); render(); }
+                    else if (which == 2) openImeSettings();
+                    else showBackspaceTest();
+                }).show());
+        scroll.addView(form); setContentView(scroll);
     }
 
     private void showPlanReview(EntryPlan plan, String intro, TimingProfile timing, LabProfile lab) {

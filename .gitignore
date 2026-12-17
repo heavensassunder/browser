@@ -3,3 +3,7 @@ build/
 *.keystore
 *.p12
 *.pass
+
+# Python companion runtime caches
+__pycache__/
+*.py[cod]
